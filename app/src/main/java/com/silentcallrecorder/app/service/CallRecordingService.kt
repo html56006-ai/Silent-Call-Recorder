@@ -7,7 +7,6 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
@@ -22,7 +21,6 @@ class CallRecordingService : Service() {
     private var mediaRecorder: MediaRecorder? = null
     private var currentFilePath: String? = null
     private var isRecording = false
-    private var previousSpeakerMode: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -43,14 +41,8 @@ class CallRecordingService : Service() {
 
     private fun startSimCallRecording() {
         if (isRecording) return
+        val prefs = getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
         try {
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            previousSpeakerMode = audioManager.isSpeakerphoneOn
-            runCatching {
-                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                audioManager.isSpeakerphoneOn = true
-            }
-
             val outDir = File(getExternalFilesDir(null), "Recordings").apply {
                 if (!exists()) mkdirs()
             }
@@ -76,34 +68,38 @@ class CallRecordingService : Service() {
 
             mediaRecorder = recorder
             isRecording = true
-        } catch (_: Exception) {
+            prefs.edit().putString("last_rec_status", "Recording started: ${outFile.name}").apply()
+        } catch (ex: Exception) {
+            prefs.edit().putString("last_rec_status", "Blocked/Failed: ${ex.javaClass.simpleName}").apply()
             stopSimCallRecording()
         }
     }
 
     private fun stopSimCallRecording() {
+        val prefs = getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
         try {
             mediaRecorder?.apply {
                 stop()
                 release()
             }
-        } catch (_: Exception) {
+            currentFilePath?.let { path ->
+                val f = File(path)
+                if (f.exists() && f.length() > 0L) {
+                    prefs.edit().putString("last_rec_status", "Saved: ${f.name} (${f.length() / 1024} KB)").apply()
+                } else {
+                    runCatching { f.delete() }
+                    prefs.edit().putString("last_rec_status", "Empty audio file discarded").apply()
+                }
+            }
+        } catch (ex: Exception) {
             currentFilePath?.let { path ->
                 runCatching { File(path).delete() }
             }
+            prefs.edit().putString("last_rec_status", "Stop error: ${ex.javaClass.simpleName}").apply()
         } finally {
             mediaRecorder = null
             isRecording = false
             currentFilePath = null
-
-            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-            runCatching {
-                previousSpeakerMode?.let { wasOn ->
-                    audioManager.isSpeakerphoneOn = wasOn
-                }
-                audioManager.mode = AudioManager.MODE_NORMAL
-            }
-            previousSpeakerMode = null
         }
     }
 
