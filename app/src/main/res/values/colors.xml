@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Balanced Mid-Tone Modern Palette (Not too dark, not glaring white) -->
+    <color name="bg_mid_slate">#242B33</color>
+    <color name="surface_card_mid">#2E3742</color>
+    <color name="surface_elevated_mid">#384350</color>
+    <color name="accent_soft_teal">#2A9D8F</color>
+    <color name="accent_muted_amber">#D99B26</color>
+    <color name="text_soft_ivory">#E8EDF2</color>
+    <color name="text_muted_silver">#A8B3C0</color>
+    <color name="border_subtle">#44505E</color>
+</resources>
