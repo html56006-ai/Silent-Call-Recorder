@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
@@ -21,6 +22,7 @@ class CallRecordingService : Service() {
     private var mediaRecorder: MediaRecorder? = null
     private var currentFilePath: String? = null
     private var isRecording = false
+    private var previousSpeakerMode: Boolean? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -33,20 +35,27 @@ class CallRecordingService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         startAsForeground()
         when (intent?.action) {
-            ACTION_START_RECORDING -> startRecordingInternal()
-            ACTION_STOP_RECORDING -> stopRecordingInternal()
+            ACTION_START_RECORDING -> startSimCallRecording()
+            ACTION_STOP_RECORDING -> stopSimCallRecording()
         }
         return START_STICKY
     }
 
-    private fun startRecordingInternal() {
+    private fun startSimCallRecording() {
         if (isRecording) return
         try {
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            previousSpeakerMode = audioManager.isSpeakerphoneOn
+            runCatching {
+                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+                audioManager.isSpeakerphoneOn = true
+            }
+
             val outDir = File(getExternalFilesDir(null), "Recordings").apply {
                 if (!exists()) mkdirs()
             }
             val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-            val outFile = File(outDir, "Call_$stamp.m4a")
+            val outFile = File(outDir, "SIM_Call_$stamp.m4a")
             currentFilePath = outFile.absolutePath
 
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -68,11 +77,11 @@ class CallRecordingService : Service() {
             mediaRecorder = recorder
             isRecording = true
         } catch (_: Exception) {
-            stopRecordingInternal()
+            stopSimCallRecording()
         }
     }
 
-    private fun stopRecordingInternal() {
+    private fun stopSimCallRecording() {
         try {
             mediaRecorder?.apply {
                 stop()
@@ -86,11 +95,20 @@ class CallRecordingService : Service() {
             mediaRecorder = null
             isRecording = false
             currentFilePath = null
+
+            val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            runCatching {
+                previousSpeakerMode?.let { wasOn ->
+                    audioManager.isSpeakerphoneOn = wasOn
+                }
+                audioManager.mode = AudioManager.MODE_NORMAL
+            }
+            previousSpeakerMode = null
         }
     }
 
     override fun onDestroy() {
-        stopRecordingInternal()
+        stopSimCallRecording()
         super.onDestroy()
     }
 
@@ -110,7 +128,7 @@ class CallRecordingService : Service() {
     private fun buildNotification(): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Silent Call Recorder")
-            .setContentText("Call recording monitor active")
+            .setContentText("SIM call monitor active")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .setOngoing(true)
             .build()
@@ -120,7 +138,7 @@ class CallRecordingService : Service() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Call Recorder Service",
+                "SIM Call Recorder",
                 NotificationManager.IMPORTANCE_LOW
             )
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -129,9 +147,9 @@ class CallRecordingService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "scr_service_channel"
+        const val CHANNEL_ID = "scr_sim_channel"
         const val NOTIFICATION_ID = 1001
-        const val ACTION_START_RECORDING = "com.silentcallrecorder.app.START_RECORDING"
-        const val ACTION_STOP_RECORDING = "com.silentcallrecorder.app.STOP_RECORDING"
+        const val ACTION_START_RECORDING = "com.silentcallrecorder.app.START_SIM_RECORDING"
+        const val ACTION_STOP_RECORDING = "com.silentcallrecorder.app.STOP_SIM_RECORDING"
     }
 }
