@@ -12,11 +12,13 @@ import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
+import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -25,8 +27,17 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
+
+    private enum class ScreenMode {
+        UNLOCK,
+        MAIN_RECORDINGS,
+        SECURITY_SETTINGS
+    }
 
     private val prefs by lazy {
         getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
@@ -35,6 +46,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var rootContainer: LinearLayout
     private var recordingEnabled = true
     private var mediaPlayer: MediaPlayer? = null
+    private var sessionUnlocked = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -44,12 +56,12 @@ class MainActivity : AppCompatActivity() {
         if (audioOk && phoneOk) {
             recordingEnabled = true
             prefs.edit().putBoolean("recording_enabled", true).apply()
-            startRecordingServiceSafe()
-            Toast.makeText(this, "Permissions granted. Recorder ready.", Toast.LENGTH_SHORT).show()
+            sendServiceAction(CallRecordingService.ACTION_START_RECORDING)
+            Toast.makeText(this, "Permissions granted. Ready.", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(this, "Allow Mic & Phone permissions to record calls.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Allow Microphone and Phone permissions.", Toast.LENGTH_SHORT).show()
         }
-        renderCurrentScreen()
+        renderScreen(ScreenMode.MAIN_RECORDINGS)
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -66,19 +78,11 @@ class MainActivity : AppCompatActivity() {
         }
         setContentView(rootContainer)
 
-        val savedPattern = prefs.getString("lock_pattern", null)
-        if (!savedPattern.isNullOrEmpty()) {
-            showUnlockScreen(savedPattern)
+        if (hasAnyLockConfigured() && !sessionUnlocked) {
+            renderScreen(ScreenMode.UNLOCK)
         } else {
-            showMainAppScreen()
-        }
-    }
-
-    override fun onResume() {
-        super.onResume()
-        val savedPattern = prefs.getString("lock_pattern", null)
-        if (savedPattern.isNullOrEmpty()) {
-            showMainAppScreen()
+            sessionUnlocked = true
+            renderScreen(ScreenMode.MAIN_RECORDINGS)
         }
     }
 
@@ -95,79 +99,158 @@ class MainActivity : AppCompatActivity() {
         mediaPlayer = null
     }
 
-    private fun renderCurrentScreen() {
-        val savedPattern = prefs.getString("lock_pattern", null)
-        if (!savedPattern.isNullOrEmpty() && prefs.getBoolean("session_locked", false)) {
-            showUnlockScreen(savedPattern)
-        } else {
-            showMainAppScreen()
+    private fun hasAnyLockConfigured(): Boolean {
+        val pat = prefs.getString("lock_pattern", null)
+        val pin = prefs.getString("lock_pin", null)
+        return !pat.isNullOrEmpty() || !pin.isNullOrEmpty()
+    }
+
+    private fun renderScreen(mode: ScreenMode) {
+        when (mode) {
+            ScreenMode.UNLOCK -> showUnlockScreen()
+            ScreenMode.MAIN_RECORDINGS -> showMainRecordingsScreen()
+            ScreenMode.SECURITY_SETTINGS -> showSecurityPage()
         }
     }
 
-    private fun showUnlockScreen(savedPattern: String) {
-        prefs.edit().putBoolean("session_locked", true).apply()
-        rootContainer.removeAllViews()
+    private fun showUnlockScreen() {
+        if (!hasAnyLockConfigured()) {
+            sessionUnlocked = true
+            showMainRecordingsScreen()
+            return
+        }
 
+        rootContainer.removeAllViews()
+        val scroll = ScrollView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(dp(24), dp(36), dp(24), dp(24))
+            setPadding(dp(22), dp(32), dp(22), dp(28))
         }
 
         val title = TextView(this).apply {
-            text = "Unlock Pattern Required"
-            textSize = 22f
+            text = "App Locked"
+            textSize = 23f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(getColor(R.color.text_dark))
         }
 
         val subtitle = TextView(this).apply {
-            text = "Draw your saved pattern (4+ dots) to open the app"
-            textSize = 14f
+            text = "Unlock to view Incoming, Outgoing & Saved Recordings"
+            textSize = 13f
+            gravity = Gravity.CENTER
             setTextColor(getColor(R.color.text_muted))
-            setPadding(0, dp(8), 0, dp(20))
+            setPadding(0, dp(6), 0, dp(16))
         }
 
-        val statusText = TextView(this).apply {
+        val feedback = TextView(this).apply {
             text = ""
             textSize = 13f
+            setTypeface(typeface, Typeface.BOLD)
             setTextColor(getColor(R.color.accent_yellow))
-            setPadding(0, dp(10), 0, dp(10))
-        }
-
-        val patternView = SkyPatternView(this) { pattern ->
-            if (pattern == savedPattern) {
-                prefs.edit().putBoolean("session_locked", false).apply()
-                showMainAppScreen()
-            } else {
-                statusText.text = "Wrong pattern. Try again."
-            }
-        }.apply {
-            layoutParams = LinearLayout.LayoutParams(dp(270), dp(270))
-        }
-
-        val clearLockBtn = Button(this).apply {
-            text = "Remove Lock (Optional)"
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
-            setPadding(dp(20), dp(10), dp(20), dp(10))
-            setOnClickListener {
-                prefs.edit().remove("lock_pattern").putBoolean("session_locked", false).apply()
-                Toast.makeText(this@MainActivity, "Lock removed. App lock is optional.", Toast.LENGTH_SHORT).show()
-                showMainAppScreen()
-            }
+            setPadding(0, dp(8), 0, dp(8))
         }
 
         box.addView(title)
         box.addView(subtitle)
-        box.addView(patternView)
-        box.addView(statusText)
-        box.addView(clearLockBtn)
-        rootContainer.addView(box)
+
+        val savedPattern = prefs.getString("lock_pattern", null)
+        if (!savedPattern.isNullOrEmpty()) {
+            val patCard = cardLayout()
+            patCard.addView(sectionTitle("Draw Pattern Lock"))
+            val patternView = SkyPatternView(this) { drawn ->
+                if (drawn == savedPattern) {
+                    sessionUnlocked = true
+                    Toast.makeText(this, "Unlocked! Opening recordings.", Toast.LENGTH_SHORT).show()
+                    showMainRecordingsScreen()
+                } else {
+                    feedback.text = "Incorrect pattern. Try again."
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(dp(240), dp(240)).apply {
+                    gravity = Gravity.CENTER_HORIZONTAL
+                    topMargin = dp(8)
+                }
+            }
+            patCard.addView(patternView)
+            box.addView(patCard)
+        }
+
+        val savedPin = prefs.getString("lock_pin", null)
+        if (!savedPin.isNullOrEmpty()) {
+            val pinCard = cardLayout().apply {
+                (layoutParams as LinearLayout.LayoutParams).topMargin = dp(12)
+            }
+            pinCard.addView(sectionTitle("Enter PIN Lock"))
+            val pinInput = EditText(this).apply {
+                hint = "Enter PIN (e.g. 1234)"
+                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+                setTextColor(getColor(R.color.text_dark))
+                setHintTextColor(getColor(R.color.text_muted))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(8) }
+            }
+            val unlockPinBtn = Button(this).apply {
+                text = "Unlock with PIN"
+                setTextColor(getColor(R.color.white))
+                background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(10) }
+                setOnClickListener {
+                    if (pinInput.text.toString().trim() == savedPin) {
+                        sessionUnlocked = true
+                        Toast.makeText(this@MainActivity, "Unlocked! Opening recordings.", Toast.LENGTH_SHORT).show()
+                        showMainRecordingsScreen()
+                    } else {
+                        feedback.text = "Wrong PIN. Try again."
+                    }
+                }
+            }
+            pinCard.addView(pinInput)
+            pinCard.addView(unlockPinBtn)
+            box.addView(pinCard)
+        }
+
+        box.addView(feedback)
+
+        val forgotBtn = Button(this).apply {
+            text = "Forgot Pattern / PIN? Reset Lock"
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener {
+                prefs.edit().remove("lock_pattern").remove("lock_pin").apply()
+                sessionUnlocked = true
+                Toast.makeText(
+                    this@MainActivity,
+                    "Lock reset! Opening Security settings to set a new lock.",
+                    Toast.LENGTH_LONG
+                ).show()
+                showSecurityPage()
+            }
+        }
+        box.addView(forgotBtn)
+
+        scroll.addView(box)
+        rootContainer.addView(scroll)
     }
 
-    private fun showMainAppScreen() {
-        prefs.edit().putBoolean("session_locked", false).apply()
+    private fun showMainRecordingsScreen() {
+        sessionUnlocked = true
         rootContainer.removeAllViews()
 
         val scroll = ScrollView(this).apply {
@@ -179,68 +262,97 @@ class MainActivity : AppCompatActivity() {
 
         val content = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(22), dp(18), dp(28))
+            setPadding(dp(18), dp(20), dp(18), dp(28))
         }
 
-        // 1. Header Card
-        val headerCard = cardLayout()
+        val topCard = cardLayout()
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
         val appTitle = TextView(this).apply {
-            text = "Silent Call Recorder"
+            text = "Call Recordings"
             textSize = 22f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(getColor(R.color.text_dark))
         }
-        val statusBadge = TextView(this).apply {
-            text = if (recordingEnabled) "STATUS: ACTIVE READY" else "STATUS: PAUSED"
-            textSize = 12f
+
+        val badge = TextView(this).apply {
+            text = if (recordingEnabled) "STATUS: READY" else "STATUS: PAUSED"
+            textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(getColor(R.color.text_dark))
             background = pillDrawable(getColor(R.color.accent_yellow), getColor(R.color.accent_yellow))
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            setPadding(dp(10), dp(4), dp(10), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
+            ).apply { topMargin = dp(6) }
         }
-        headerCard.addView(appTitle)
-        headerCard.addView(statusBadge)
-        content.addView(headerCard)
 
-        // 2. Recording Controls Card
-        val controlsCard = cardLayout().apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        titleCol.addView(appTitle)
+        titleCol.addView(badge)
+
+        val securityBtn = Button(this).apply {
+            text = "Security & Lock"
+            textSize = 12f
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            setOnClickListener {
+                showSecurityPage()
+            }
         }
-        val ctrlHeading = sectionTitle("Recording Controls")
-        val toggleBtn = Button(this).apply {
-            text = if (recordingEnabled) "Pause Call Recording" else "Enable & Grant Permissions"
-            setTextColor(getColor(R.color.white))
-            background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+
+        headerRow.addView(titleCol)
+        headerRow.addView(securityBtn)
+        topCard.addView(headerRow)
+
+        val btnRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
+            ).apply { topMargin = dp(12) }
+        }
+
+        val permOrPauseBtn = Button(this).apply {
+            text = if (recordingEnabled) "Pause Monitor" else "Enable & Allow"
+            textSize = 12f
+            setTextColor(getColor(R.color.white))
+            background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(6)
+            }
             setOnClickListener {
                 if (recordingEnabled) {
                     recordingEnabled = false
                     prefs.edit().putBoolean("recording_enabled", false).apply()
                     stopRecordingServiceSafe()
-                    showMainAppScreen()
+                    showMainRecordingsScreen()
                 } else {
                     requestNeededPermissions()
                 }
             }
         }
 
-        val testTriggerBtn = Button(this).apply {
-            text = "Start / Stop Test Clip"
+        val isTestRunning = prefs.getBoolean("test_clip_running", false)
+        val testClipBtn = Button(this).apply {
+            text = if (isTestRunning) "Stop & Save Clip" else "Test Record"
+            textSize = 12f
             setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
-            setPadding(dp(16), dp(10), dp(16), dp(10))
-            layoutParams = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(10) }
+            background = pillDrawable(getColor(R.color.accent_yellow), getColor(R.color.accent_yellow))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(6)
+            }
             setOnClickListener {
                 val hasMic = ContextCompat.checkSelfPermission(
                     this@MainActivity,
@@ -250,31 +362,38 @@ class MainActivity : AppCompatActivity() {
                     requestNeededPermissions()
                     return@setOnClickListener
                 }
-                val isTestRunning = prefs.getBoolean("test_clip_running", false)
-                if (!isTestRunning) {
+                val running = prefs.getBoolean("test_clip_running", false)
+                if (!running) {
                     prefs.edit().putBoolean("test_clip_running", true).apply()
                     sendServiceAction(CallRecordingService.ACTION_START_RECORDING)
-                    Toast.makeText(this@MainActivity, "Test recording started. Tap again to save.", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(this@MainActivity, "Recording started... speak now.", Toast.LENGTH_SHORT).show()
+                    showMainRecordingsScreen()
                 } else {
                     prefs.edit().putBoolean("test_clip_running", false).apply()
                     sendServiceAction(CallRecordingService.ACTION_STOP_RECORDING)
-                    Toast.makeText(this@MainActivity, "Test recording saved.", Toast.LENGTH_SHORT).show()
-                    showMainAppScreen()
+                    Toast.makeText(this@MainActivity, "Recording saved to list.", Toast.LENGTH_SHORT).show()
+                    showMainRecordingsScreen()
                 }
             }
         }
 
-        controlsCard.addView(ctrlHeading)
-        controlsCard.addView(toggleBtn)
-        controlsCard.addView(testTriggerBtn)
-        content.addView(controlsCard)
+        btnRow.addView(permOrPauseBtn)
+        btnRow.addView(testClipBtn)
+        topCard.addView(btnRow)
+        content.addView(topCard)
 
-        // 3. Saved Recordings List Card
         val listCard = cardLayout().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
         }
-        val listHeading = sectionTitle("Saved Recordings")
-        listCard.addView(listHeading)
+        listCard.addView(sectionTitle("Incoming, Outgoing & Saved Recordings"))
+
+        val pathInfo = TextView(this).apply {
+            text = "Saved in: Android/data/com.silentcallrecorder.app/files/Recordings"
+            textSize = 11f
+            setTextColor(getColor(R.color.text_muted))
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        listCard.addView(pathInfo)
 
         val recordingsDir = File(getExternalFilesDir(null), "Recordings")
         val files = recordingsDir.listFiles()
@@ -284,15 +403,19 @@ class MainActivity : AppCompatActivity() {
 
         if (files.isEmpty()) {
             val emptyMsg = TextView(this).apply {
-                text = "No recordings saved yet. Try a test call or test clip."
-                textSize = 14f
+                text = "No recordings found yet. Tap 'Test Record', speak for a few seconds, and tap 'Stop & Save Clip' to see and play your file here."
+                textSize = 13f
                 setTextColor(getColor(R.color.text_muted))
                 setPadding(0, dp(8), 0, dp(4))
             }
             listCard.addView(emptyMsg)
         } else {
             files.forEach { file ->
-                val itemRow = LinearLayout(this).apply {
+                val dateStr = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
+                    .format(Date(file.lastModified()))
+                val kb = maxOf(1L, file.length() / 1024L)
+
+                val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(12), dp(10), dp(12), dp(10))
@@ -303,9 +426,9 @@ class MainActivity : AppCompatActivity() {
                     ).apply { topMargin = dp(8) }
                 }
 
-                val nameView = TextView(this).apply {
-                    text = "${file.name} (${file.length() / 1024} KB)"
-                    textSize = 13f
+                val meta = TextView(this).apply {
+                    text = "${file.name}\n$dateStr • $kb KB"
+                    textSize = 12f
                     setTextColor(getColor(R.color.text_dark))
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
@@ -321,70 +444,148 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                itemRow.addView(nameView)
-                itemRow.addView(playBtn)
-                listCard.addView(itemRow)
+                row.addView(meta)
+                row.addView(playBtn)
+                listCard.addView(row)
             }
         }
-        content.addView(listCard)
 
-        // 4. Optional Pattern Lock Setup Card
-        val lockCard = cardLayout().apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        content.addView(listCard)
+        scroll.addView(content)
+        rootContainer.addView(scroll)
+    }
+
+    private fun showSecurityPage() {
+        rootContainer.removeAllViews()
+        val scroll = ScrollView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
-        val hasLock = !prefs.getString("lock_pattern", null).isNullOrEmpty()
-        val lockHeading = sectionTitle(
-            if (hasLock) "Pattern Lock: Enabled (Shown on Open)" else "Pattern Lock: Optional"
-        )
-        val lockHint = TextView(this).apply {
-            text = if (hasLock) {
-                "Lock is active. Next time you open the app, pattern screen will appear first."
-            } else {
-                "Optional: Draw 4 or more dots below only if you want a lock screen on startup."
-            }
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(20), dp(18), dp(28))
+        }
+
+        val topCard = cardLayout()
+        topCard.addView(sectionTitle("Security & Lock Settings"))
+        val desc = TextView(this).apply {
+            text = "Optional protection for your recordings. When enabled, lock appears before the recordings list on next open."
             textSize = 13f
             setTextColor(getColor(R.color.text_muted))
             setPadding(0, dp(6), 0, dp(10))
         }
+        val backBtn = Button(this).apply {
+            text = "Back to Recordings List"
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.sky_card_alt), getColor(R.color.sky_primary_dark))
+            setPadding(dp(14), dp(10), dp(14), dp(10))
+            setOnClickListener {
+                showMainRecordingsScreen()
+            }
+        }
+        topCard.addView(desc)
+        topCard.addView(backBtn)
+        content.addView(topCard)
 
-        val setupPatternView = SkyPatternView(this) { drawnPattern ->
-            if (drawnPattern.length >= 4) {
-                prefs.edit().putString("lock_pattern", drawnPattern).apply()
-                Toast.makeText(this, "Pattern saved! Next app open will ask for pattern first.", Toast.LENGTH_LONG).show()
-                showMainAppScreen()
+        val patCard = cardLayout().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        }
+        val patStatus = if (!prefs.getString("lock_pattern", null).isNullOrEmpty()) {
+            "Pattern Lock: Active"
+        } else {
+            "Set Pattern Lock (Optional, 4+ dots)"
+        }
+        patCard.addView(sectionTitle(patStatus))
+
+        val patView = SkyPatternView(this) { drawn ->
+            if (drawn.length >= 4) {
+                prefs.edit().putString("lock_pattern", drawn).apply()
+                Toast.makeText(this, "Pattern saved! Next open will ask for lock first.", Toast.LENGTH_LONG).show()
+                showSecurityPage()
             } else {
                 Toast.makeText(this, "Connect at least 4 dots.", Toast.LENGTH_SHORT).show()
             }
         }.apply {
-            layoutParams = LinearLayout.LayoutParams(dp(240), dp(240)).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(230), dp(230)).apply {
                 gravity = Gravity.CENTER_HORIZONTAL
+                topMargin = dp(8)
             }
         }
+        patCard.addView(patView)
+        content.addView(patCard)
 
-        lockCard.addView(lockHeading)
-        lockCard.addView(lockHint)
-        lockCard.addView(setupPatternView)
+        val pinCard = cardLayout().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        }
+        val pinStatus = if (!prefs.getString("lock_pin", null).isNullOrEmpty()) {
+            "PIN Lock: Active"
+        } else {
+            "Set Numeric PIN Lock (Optional, 4+ digits)"
+        }
+        pinCard.addView(sectionTitle(pinStatus))
 
-        if (hasLock) {
-            val disableLockBtn = Button(this).apply {
-                text = "Turn Off Pattern Lock"
-                setTextColor(getColor(R.color.text_dark))
-                background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
-                setPadding(dp(16), dp(10), dp(16), dp(10))
-                layoutParams = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { topMargin = dp(12) }
-                setOnClickListener {
-                    prefs.edit().remove("lock_pattern").apply()
-                    Toast.makeText(this@MainActivity, "Pattern lock turned off.", Toast.LENGTH_SHORT).show()
-                    showMainAppScreen()
+        val pinField = EditText(this).apply {
+            hint = "Enter 4 or more digits (e.g. 1234)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+            setTextColor(getColor(R.color.text_dark))
+            setHintTextColor(getColor(R.color.text_muted))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+        }
+
+        val savePinBtn = Button(this).apply {
+            text = "Save PIN Lock"
+            setTextColor(getColor(R.color.white))
+            background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener {
+                val code = pinField.text.toString().trim()
+                if (code.length >= 4) {
+                    prefs.edit().putString("lock_pin", code).apply()
+                    Toast.makeText(this@MainActivity, "PIN lock saved!", Toast.LENGTH_SHORT).show()
+                    showSecurityPage()
+                } else {
+                    Toast.makeText(this@MainActivity, "Enter at least 4 digits.", Toast.LENGTH_SHORT).show()
                 }
             }
-            lockCard.addView(disableLockBtn)
         }
+        pinCard.addView(pinField)
+        pinCard.addView(savePinBtn)
+        content.addView(pinCard)
 
-        content.addView(lockCard)
+        val recoverCard = cardLayout().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        }
+        recoverCard.addView(sectionTitle("Forgot Pattern or PIN? Easy Recovery"))
+        val recSteps = TextView(this).apply {
+            text = "1. Tap 'Clear Existing Lock' below.\n2. Draw a new 4+ dot pattern or enter a new 4+ digit PIN above.\n3. Tap 'Back to Recordings List' anytime."
+            textSize = 13f
+            setTextColor(getColor(R.color.text_muted))
+            setPadding(0, dp(6), 0, dp(10))
+        }
+        val clearAllBtn = Button(this).apply {
+            text = "Clear Existing Lock (Reset)"
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            setOnClickListener {
+                prefs.edit().remove("lock_pattern").remove("lock_pin").apply()
+                Toast.makeText(this@MainActivity, "All locks cleared. You can set a new one now.", Toast.LENGTH_SHORT).show()
+                showSecurityPage()
+            }
+        }
+        recoverCard.addView(recSteps)
+        recoverCard.addView(clearAllBtn)
+        content.addView(recoverCard)
+
         scroll.addView(content)
         rootContainer.addView(scroll)
     }
@@ -400,7 +601,7 @@ class MainActivity : AppCompatActivity() {
             }
             Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
         }.onFailure {
-            Toast.makeText(this, "Could not play audio file.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Unable to play audio file.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -431,15 +632,11 @@ class MainActivity : AppCompatActivity() {
         if (missing.isEmpty()) {
             recordingEnabled = true
             prefs.edit().putBoolean("recording_enabled", true).apply()
-            startRecordingServiceSafe()
-            showMainAppScreen()
+            sendServiceAction(CallRecordingService.ACTION_START_RECORDING)
+            showMainRecordingsScreen()
         } else {
             permissionLauncher.launch(missing.toTypedArray())
         }
-    }
-
-    private fun startRecordingServiceSafe() {
-        sendServiceAction(CallRecordingService.ACTION_START_RECORDING)
     }
 
     private fun stopRecordingServiceSafe() {
