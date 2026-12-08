@@ -24,14 +24,9 @@ jobs:
         run: chmod +x gradlew || true
 
       - name: Build Debug & Release APK
-        run: |
-          if [ -f "./gradlew" ]; then
-            ./gradlew assembleDebug assembleRelease --stacktrace
-          else
-            gradle assembleDebug assembleRelease --stacktrace
-          fi
+        run: ./gradlew assembleDebug assembleRelease --no-daemon --stacktrace
 
-      - name: Upload Debug APK Artifact
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         if: success()
         with:
