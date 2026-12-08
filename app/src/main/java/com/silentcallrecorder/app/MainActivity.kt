@@ -9,15 +9,14 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.MediaPlayer
 import android.os.Build
 import android.os.Bundle
-import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
-import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -25,6 +24,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.io.File
 
 class MainActivity : AppCompatActivity() {
 
@@ -34,6 +34,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: LinearLayout
     private var recordingEnabled = true
+    private var mediaPlayer: MediaPlayer? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -71,6 +72,27 @@ class MainActivity : AppCompatActivity() {
         } else {
             showMainAppScreen()
         }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val savedPattern = prefs.getString("lock_pattern", null)
+        if (savedPattern.isNullOrEmpty()) {
+            showMainAppScreen()
+        }
+    }
+
+    override fun onDestroy() {
+        releasePlayer()
+        super.onDestroy()
+    }
+
+    private fun releasePlayer() {
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
     }
 
     private fun renderCurrentScreen() {
@@ -160,7 +182,7 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(22), dp(18), dp(28))
         }
 
-        // 1. Header Card (Sky Blue + Yellow Accent)
+        // 1. Header Card
         val headerCard = cardLayout()
         val appTitle = TextView(this).apply {
             text = "Silent Call Recorder"
@@ -209,23 +231,101 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+
+        val testTriggerBtn = Button(this).apply {
+            text = "Start / Stop Test Clip"
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setPadding(dp(16), dp(10), dp(16), dp(10))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+            setOnClickListener {
+                val hasMic = ContextCompat.checkSelfPermission(
+                    this@MainActivity,
+                    Manifest.permission.RECORD_AUDIO
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasMic) {
+                    requestNeededPermissions()
+                    return@setOnClickListener
+                }
+                val isTestRunning = prefs.getBoolean("test_clip_running", false)
+                if (!isTestRunning) {
+                    prefs.edit().putBoolean("test_clip_running", true).apply()
+                    sendServiceAction(CallRecordingService.ACTION_START_RECORDING)
+                    Toast.makeText(this@MainActivity, "Test recording started. Tap again to save.", Toast.LENGTH_SHORT).show()
+                } else {
+                    prefs.edit().putBoolean("test_clip_running", false).apply()
+                    sendServiceAction(CallRecordingService.ACTION_STOP_RECORDING)
+                    Toast.makeText(this@MainActivity, "Test recording saved.", Toast.LENGTH_SHORT).show()
+                    showMainAppScreen()
+                }
+            }
+        }
+
         controlsCard.addView(ctrlHeading)
         controlsCard.addView(toggleBtn)
+        controlsCard.addView(testTriggerBtn)
         content.addView(controlsCard)
 
-        // 3. Recordings List Card
+        // 3. Saved Recordings List Card
         val listCard = cardLayout().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
         }
         val listHeading = sectionTitle("Saved Recordings")
-        val emptyMsg = TextView(this).apply {
-            text = "No call recordings yet. Place a test call after granting permissions."
-            textSize = 14f
-            setTextColor(getColor(R.color.text_muted))
-            setPadding(0, dp(8), 0, dp(4))
-        }
         listCard.addView(listHeading)
-        listCard.addView(emptyMsg)
+
+        val recordingsDir = File(getExternalFilesDir(null), "Recordings")
+        val files = recordingsDir.listFiles()
+            ?.filter { it.isFile && it.length() > 0L }
+            ?.sortedByDescending { it.lastModified() }
+            ?: emptyList()
+
+        if (files.isEmpty()) {
+            val emptyMsg = TextView(this).apply {
+                text = "No recordings saved yet. Try a test call or test clip."
+                textSize = 14f
+                setTextColor(getColor(R.color.text_muted))
+                setPadding(0, dp(8), 0, dp(4))
+            }
+            listCard.addView(emptyMsg)
+        } else {
+            files.forEach { file ->
+                val itemRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setPadding(dp(12), dp(10), dp(12), dp(10))
+                    background = pillDrawable(getColor(R.color.sky_card_alt), getColor(R.color.border_sky))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { topMargin = dp(8) }
+                }
+
+                val nameView = TextView(this).apply {
+                    text = "${file.name} (${file.length() / 1024} KB)"
+                    textSize = 13f
+                    setTextColor(getColor(R.color.text_dark))
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+
+                val playBtn = Button(this).apply {
+                    text = "Play"
+                    textSize = 12f
+                    setTextColor(getColor(R.color.white))
+                    background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
+                    setOnClickListener {
+                        playAudioFile(file)
+                    }
+                }
+
+                itemRow.addView(nameView)
+                itemRow.addView(playBtn)
+                listCard.addView(itemRow)
+            }
+        }
         content.addView(listCard)
 
         // 4. Optional Pattern Lock Setup Card
@@ -289,6 +389,34 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(scroll)
     }
 
+    private fun playAudioFile(file: File) {
+        releasePlayer()
+        runCatching {
+            mediaPlayer = MediaPlayer().apply {
+                setDataSource(file.absolutePath)
+                prepare()
+                start()
+                setOnCompletionListener { releasePlayer() }
+            }
+            Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
+        }.onFailure {
+            Toast.makeText(this, "Could not play audio file.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun sendServiceAction(actionName: String) {
+        runCatching {
+            val intent = Intent(this, CallRecordingService::class.java).apply {
+                action = actionName
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
+    }
+
     private fun requestNeededPermissions() {
         val needed = mutableListOf(
             Manifest.permission.RECORD_AUDIO,
@@ -311,14 +439,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun startRecordingServiceSafe() {
-        runCatching {
-            val intent = Intent(this, CallRecordingService::class.java)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                startForegroundService(intent)
-            } else {
-                startService(intent)
-            }
-        }
+        sendServiceAction(CallRecordingService.ACTION_START_RECORDING)
     }
 
     private fun stopRecordingServiceSafe() {
