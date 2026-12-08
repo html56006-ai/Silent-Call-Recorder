@@ -1,444 +1,466 @@
 package com.silentcallrecorder.app
 
+import android.Manifest
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.PointF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.text.InputType
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import com.silentcallrecorder.app.data.RecorderSettings
-import com.silentcallrecorder.app.data.RecordingRepository
-import com.silentcallrecorder.app.model.CallRecording
-import com.silentcallrecorder.app.security.VaultSecurityManager
-import com.silentcallrecorder.app.service.CallRecordingService
-import com.silentcallrecorder.app.ui.PatternLockView
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var securityManager: VaultSecurityManager
-    private lateinit var settings: RecorderSettings
-    private val repository = RecordingRepository()
+    private val prefs by lazy {
+        getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
+    }
 
-    private var isUnlocked = false
-    private var currentFilter = "ALL"
-    private var currentSearchQuery = ""
+    private lateinit var rootContainer: LinearLayout
+    private var recordingEnabled = true
+
+    private val permissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { grants ->
+        val audioOk = grants[Manifest.permission.RECORD_AUDIO] == true
+        val phoneOk = grants[Manifest.permission.READ_PHONE_STATE] == true
+        if (audioOk && phoneOk) {
+            recordingEnabled = true
+            prefs.edit().putBoolean("recording_enabled", true).apply()
+            startRecordingServiceSafe()
+            Toast.makeText(this, "Permissions granted. Recorder ready.", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Allow Mic & Phone permissions to record calls.", Toast.LENGTH_SHORT).show()
+        }
+        renderCurrentScreen()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        recordingEnabled = prefs.getBoolean("recording_enabled", true)
 
-        securityManager = VaultSecurityManager(this)
-        settings = RecorderSettings(this)
-
-        renderScreen()
-    }
-
-    override fun onStop() {
-        super.onStop()
-        if (securityManager.isLockEnabled()) {
-            isUnlocked = false
-        }
-    }
-
-    private fun renderScreen() {
-        if (!securityManager.isLockEnabled()) {
-            showSetupLockScreen()
-        } else if (!isUnlocked) {
-            showUnlockScreen()
-        } else {
-            showDashboardScreen()
-        }
-    }
-
-    private fun showSetupLockScreen() {
-        val bgColor = ContextCompat.getColor(this, R.color.bg_mid_slate)
-        val cardColor = ContextCompat.getColor(this, R.color.surface_card_mid)
-        val accentColor = ContextCompat.getColor(this, R.color.accent_soft_teal)
-        val textColor = ContextCompat.getColor(this, R.color.text_soft_ivory)
-        val mutedColor = ContextCompat.getColor(this, R.color.text_muted_silver)
-
-        val root = LinearLayout(this).apply {
+        rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgColor)
-            setPadding(40, 48, 40, 48)
+            setBackgroundColor(getColor(R.color.sky_bg))
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+        setContentView(rootContainer)
+
+        val savedPattern = prefs.getString("lock_pattern", null)
+        if (!savedPattern.isNullOrEmpty()) {
+            showUnlockScreen(savedPattern)
+        } else {
+            showMainAppScreen()
+        }
+    }
+
+    private fun renderCurrentScreen() {
+        val savedPattern = prefs.getString("lock_pattern", null)
+        if (!savedPattern.isNullOrEmpty() && prefs.getBoolean("session_locked", false)) {
+            showUnlockScreen(savedPattern)
+        } else {
+            showMainAppScreen()
+        }
+    }
+
+    private fun showUnlockScreen(savedPattern: String) {
+        prefs.edit().putBoolean("session_locked", true).apply()
+        rootContainer.removeAllViews()
+
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(24), dp(36), dp(24), dp(24))
         }
 
         val title = TextView(this).apply {
-            text = "Silent Call Recorder Vault"
+            text = "Unlock Pattern Required"
             textSize = 22f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(textColor)
+            setTextColor(getColor(R.color.text_dark))
         }
 
         val subtitle = TextView(this).apply {
-            text = "Set a PIN (4+ digits) or draw a Pattern (4+ dots) to protect recordings"
-            textSize = 13f
-            setTextColor(mutedColor)
-            gravity = Gravity.CENTER
-            setPadding(0, 12, 0, 24)
-        }
-
-        val pinInput = EditText(this).apply {
-            hint = "Enter 4+ digit PIN"
-            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            setBackgroundColor(cardColor)
-            setTextColor(textColor)
-            setHintTextColor(mutedColor)
-            setPadding(28, 22, 28, 22)
-        }
-
-        val savePinBtn = Button(this).apply {
-            text = "Save PIN Lock"
-            setBackgroundColor(accentColor)
-            setTextColor(textColor)
-            setOnClickListener {
-                val pin = pinInput.text.toString().trim()
-                if (securityManager.setPin(pin)) {
-                    isUnlocked = true
-                    Toast.makeText(this@MainActivity, "PIN lock enabled", Toast.LENGTH_SHORT).show()
-                    renderScreen()
-                } else {
-                    Toast.makeText(this@MainActivity, "PIN must be at least 4 digits", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-
-        val patternLabel = TextView(this).apply {
-            text = "OR Draw Pattern Lock"
+            text = "Draw your saved pattern (4+ dots) to open the app"
             textSize = 14f
-            setTextColor(mutedColor)
-            setPadding(0, 28, 0, 12)
+            setTextColor(getColor(R.color.text_muted))
+            setPadding(0, dp(8), 0, dp(20))
         }
 
-        val patternView = PatternLockView(this).apply {
-            onPatternComplete = { sequence ->
-                if (securityManager.setPattern(sequence)) {
-                    isUnlocked = true
-                    Toast.makeText(this@MainActivity, "Pattern lock enabled", Toast.LENGTH_SHORT).show()
-                    renderScreen()
-                } else {
-                    Toast.makeText(this@MainActivity, "Connect at least 4 dots", Toast.LENGTH_SHORT).show()
-                }
+        val statusText = TextView(this).apply {
+            text = ""
+            textSize = 13f
+            setTextColor(getColor(R.color.accent_yellow))
+            setPadding(0, dp(10), 0, dp(10))
+        }
+
+        val patternView = SkyPatternView(this) { pattern ->
+            if (pattern == savedPattern) {
+                prefs.edit().putBoolean("session_locked", false).apply()
+                showMainAppScreen()
+            } else {
+                statusText.text = "Wrong pattern. Try again."
             }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(270), dp(270))
         }
 
-        val skipBtn = Button(this).apply {
-            text = "Continue Without Lock"
-            setBackgroundColor(cardColor)
-            setTextColor(mutedColor)
+        val clearLockBtn = Button(this).apply {
+            text = "Remove Lock (Optional)"
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setPadding(dp(20), dp(10), dp(20), dp(10))
             setOnClickListener {
-                isUnlocked = true
-                renderScreen()
+                prefs.edit().remove("lock_pattern").putBoolean("session_locked", false).apply()
+                Toast.makeText(this@MainActivity, "Lock removed. App lock is optional.", Toast.LENGTH_SHORT).show()
+                showMainAppScreen()
             }
         }
 
-        root.addView(title)
-        root.addView(subtitle)
-        root.addView(pinInput)
-        val pinParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 16 }
-        root.addView(savePinBtn, pinParams)
-        root.addView(patternLabel)
-        root.addView(patternView)
-        val skipParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 20 }
-        root.addView(skipBtn, skipParams)
-
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(bgColor)
-            addView(root)
-        })
+        box.addView(title)
+        box.addView(subtitle)
+        box.addView(patternView)
+        box.addView(statusText)
+        box.addView(clearLockBtn)
+        rootContainer.addView(box)
     }
 
-    private fun showUnlockScreen() {
-        val bgColor = ContextCompat.getColor(this, R.color.bg_mid_slate)
-        val cardColor = ContextCompat.getColor(this, R.color.surface_card_mid)
-        val accentColor = ContextCompat.getColor(this, R.color.accent_soft_teal)
-        val textColor = ContextCompat.getColor(this, R.color.text_soft_ivory)
-        val mutedColor = ContextCompat.getColor(this, R.color.text_muted_silver)
+    private fun showMainAppScreen() {
+        prefs.edit().putBoolean("session_locked", false).apply()
+        rootContainer.removeAllViews()
 
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgColor)
-            setPadding(40, 64, 40, 48)
-            gravity = Gravity.CENTER_HORIZONTAL
+        val scroll = ScrollView(this).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
         }
 
-        val title = TextView(this).apply {
-            text = "Unlock Vault"
+        val content = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(18), dp(22), dp(18), dp(28))
+        }
+
+        // 1. Header Card (Sky Blue + Yellow Accent)
+        val headerCard = cardLayout()
+        val appTitle = TextView(this).apply {
+            text = "Silent Call Recorder"
             textSize = 22f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(textColor)
+            setTextColor(getColor(R.color.text_dark))
         }
-
-        val lockType = securityManager.getLockType()
-        val hintText = TextView(this).apply {
-            text = if (lockType == VaultSecurityManager.LockType.PATTERN) {
-                "Draw your saved pattern to unlock"
-            } else {
-                "Enter your saved PIN to unlock"
-            }
-            textSize = 14f
-            setTextColor(mutedColor)
-            setPadding(0, 10, 0, 24)
-        }
-
-        root.addView(title)
-        root.addView(hintText)
-
-        if (lockType == VaultSecurityManager.LockType.PATTERN) {
-            val patternView = PatternLockView(this).apply {
-                onPatternComplete = { sequence ->
-                    if (securityManager.verifySecret(sequence)) {
-                        isUnlocked = true
-                        renderScreen()
-                    } else {
-                        Toast.makeText(this@MainActivity, "Wrong pattern", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            root.addView(patternView)
-        } else {
-            val pinInput = EditText(this).apply {
-                hint = "Enter PIN"
-                inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                setBackgroundColor(cardColor)
-                setTextColor(textColor)
-                setHintTextColor(mutedColor)
-                setPadding(28, 22, 28, 22)
-            }
-            val unlockBtn = Button(this).apply {
-                text = "Unlock"
-                setBackgroundColor(accentColor)
-                setTextColor(textColor)
-                setOnClickListener {
-                    val code = pinInput.text.toString().trim()
-                    if (securityManager.verifySecret(code)) {
-                        isUnlocked = true
-                        renderScreen()
-                    } else {
-                        Toast.makeText(this@MainActivity, "Invalid PIN", Toast.LENGTH_SHORT).show()
-                    }
-                }
-            }
-            root.addView(pinInput)
-            val btnParams = LinearLayout.LayoutParams(
-                LinearLayout.LayoutParams.MATCH_PARENT,
-                LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = 16 }
-            root.addView(unlockBtn, btnParams)
-        }
-
-        val resetBtn = Button(this).apply {
-            text = "Reset Lock"
-            setBackgroundColor(cardColor)
-            setTextColor(mutedColor)
-            setOnClickListener {
-                securityManager.disableLock()
-                renderScreen()
-            }
-        }
-        val resetParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 28 }
-        root.addView(resetBtn, resetParams)
-
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(bgColor)
-            addView(root)
-        })
-    }
-
-    private fun showDashboardScreen() {
-        val bgColor = ContextCompat.getColor(this, R.color.bg_mid_slate)
-        val cardColor = ContextCompat.getColor(this, R.color.surface_card_mid)
-        val elevatedColor = ContextCompat.getColor(this, R.color.surface_elevated_mid)
-        val accentColor = ContextCompat.getColor(this, R.color.accent_soft_teal)
-        val textColor = ContextCompat.getColor(this, R.color.text_soft_ivory)
-        val mutedColor = ContextCompat.getColor(this, R.color.text_muted_silver)
-
-        val root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(bgColor)
-            setPadding(28, 32, 28, 40)
-        }
-
-        val topBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val headerTitle = TextView(this).apply {
-            text = "Silent Call Recorder"
-            textSize = 20f
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(textColor)
-        }
-
-        val lockBtn = Button(this).apply {
-            text = "Lock"
-            setBackgroundColor(cardColor)
-            setTextColor(accentColor)
-            setOnClickListener {
-                if (!securityManager.isLockEnabled()) {
-                    renderScreen()
-                } else {
-                    isUnlocked = false
-                    renderScreen()
-                }
-            }
-        }
-
-        val titleParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
-        topBar.addView(headerTitle, titleParams)
-        topBar.addView(lockBtn)
-
-        val statusCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(cardColor)
-            setPadding(24, 20, 24, 20)
-        }
-
-        val recorderToggle = Button(this).apply {
-            text = if (settings.isRecorderEnabled) "Recorder: ENABLED (Tap to Disable)" else "Recorder: DISABLED (Tap to Enable)"
-            setBackgroundColor(if (settings.isRecorderEnabled) accentColor else elevatedColor)
-            setTextColor(textColor)
-            setOnClickListener {
-                settings.isRecorderEnabled = !settings.isRecorderEnabled
-                if (!settings.isRecorderEnabled) {
-                    stopService(Intent(this@MainActivity, CallRecordingService::class.java).apply {
-                        action = CallRecordingService.ACTION_STOP_RECORDING
-                    })
-                }
-                showDashboardScreen()
-            }
-        }
-
-        val sourceInfo = TextView(this).apply {
-            text = "Sources: SIM Calls | WhatsApp Audio | WhatsApp Video (Audio Only)"
+        val statusBadge = TextView(this).apply {
+            text = if (recordingEnabled) "STATUS: ACTIVE READY" else "STATUS: PAUSED"
             textSize = 12f
-            setTextColor(mutedColor)
-            setPadding(0, 12, 0, 0)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow), getColor(R.color.accent_yellow))
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
         }
+        headerCard.addView(appTitle)
+        headerCard.addView(statusBadge)
+        content.addView(headerCard)
 
-        statusCard.addView(recorderToggle)
-        statusCard.addView(sourceInfo)
-
-        val searchInput = EditText(this).apply {
-            hint = "Search by name or number..."
-            setText(currentSearchQuery)
-            setBackgroundColor(cardColor)
-            setTextColor(textColor)
-            setHintTextColor(mutedColor)
-            setPadding(24, 18, 24, 18)
+        // 2. Recording Controls Card
+        val controlsCard = cardLayout().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
         }
-
-        val searchBtn = Button(this).apply {
-            text = "Search"
-            setBackgroundColor(elevatedColor)
-            setTextColor(textColor)
+        val ctrlHeading = sectionTitle("Recording Controls")
+        val toggleBtn = Button(this).apply {
+            text = if (recordingEnabled) "Pause Call Recording" else "Enable & Grant Permissions"
+            setTextColor(getColor(R.color.white))
+            background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+            setPadding(dp(16), dp(12), dp(16), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
             setOnClickListener {
-                currentSearchQuery = searchInput.text.toString()
-                showDashboardScreen()
+                if (recordingEnabled) {
+                    recordingEnabled = false
+                    prefs.edit().putBoolean("recording_enabled", false).apply()
+                    stopRecordingServiceSafe()
+                    showMainAppScreen()
+                } else {
+                    requestNeededPermissions()
+                }
+            }
+        }
+        controlsCard.addView(ctrlHeading)
+        controlsCard.addView(toggleBtn)
+        content.addView(controlsCard)
+
+        // 3. Recordings List Card
+        val listCard = cardLayout().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        }
+        val listHeading = sectionTitle("Saved Recordings")
+        val emptyMsg = TextView(this).apply {
+            text = "No call recordings yet. Place a test call after granting permissions."
+            textSize = 14f
+            setTextColor(getColor(R.color.text_muted))
+            setPadding(0, dp(8), 0, dp(4))
+        }
+        listCard.addView(listHeading)
+        listCard.addView(emptyMsg)
+        content.addView(listCard)
+
+        // 4. Optional Pattern Lock Setup Card
+        val lockCard = cardLayout().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        }
+        val hasLock = !prefs.getString("lock_pattern", null).isNullOrEmpty()
+        val lockHeading = sectionTitle(
+            if (hasLock) "Pattern Lock: Enabled (Shown on Open)" else "Pattern Lock: Optional"
+        )
+        val lockHint = TextView(this).apply {
+            text = if (hasLock) {
+                "Lock is active. Next time you open the app, pattern screen will appear first."
+            } else {
+                "Optional: Draw 4 or more dots below only if you want a lock screen on startup."
+            }
+            textSize = 13f
+            setTextColor(getColor(R.color.text_muted))
+            setPadding(0, dp(6), 0, dp(10))
+        }
+
+        val setupPatternView = SkyPatternView(this) { drawnPattern ->
+            if (drawnPattern.length >= 4) {
+                prefs.edit().putString("lock_pattern", drawnPattern).apply()
+                Toast.makeText(this, "Pattern saved! Next app open will ask for pattern first.", Toast.LENGTH_LONG).show()
+                showMainAppScreen()
+            } else {
+                Toast.makeText(this, "Connect at least 4 dots.", Toast.LENGTH_SHORT).show()
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(dp(240), dp(240)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL
             }
         }
 
-        val filterRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
+        lockCard.addView(lockHeading)
+        lockCard.addView(lockHint)
+        lockCard.addView(setupPatternView)
 
-        val filters = listOf("ALL", "INCOMING", "OUTGOING", "FAVORITE")
-        for (filterName in filters) {
-            val btn = Button(this).apply {
-                text = filterName
-                textSize = 11f
-                setBackgroundColor(if (currentFilter == filterName) accentColor else cardColor)
-                setTextColor(textColor)
+        if (hasLock) {
+            val disableLockBtn = Button(this).apply {
+                text = "Turn Off Pattern Lock"
+                setTextColor(getColor(R.color.text_dark))
+                background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+                setPadding(dp(16), dp(10), dp(16), dp(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(12) }
                 setOnClickListener {
-                    currentFilter = filterName
-                    showDashboardScreen()
+                    prefs.edit().remove("lock_pattern").apply()
+                    Toast.makeText(this@MainActivity, "Pattern lock turned off.", Toast.LENGTH_SHORT).show()
+                    showMainAppScreen()
                 }
             }
-            val fParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = 6
-            }
-            filterRow.addView(btn, fParams)
+            lockCard.addView(disableLockBtn)
         }
 
-        val listContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(cardColor)
-            setPadding(24, 20, 24, 20)
-        }
-
-        val items = getFilteredRecordings()
-        if (items.isEmpty()) {
-            val emptyView = TextView(this).apply {
-                text = "No call recordings yet.\nIncoming, outgoing, SIM, and WhatsApp audio recordings will appear here."
-                textSize = 13f
-                setTextColor(mutedColor)
-                gravity = Gravity.CENTER
-                setPadding(16, 24, 16, 24)
-            }
-            listContainer.addView(emptyView)
-        } else {
-            for (rec in items) {
-                val row = TextView(this).apply {
-                    text = "${rec.title} (${rec.phoneNumber}) • ${rec.callType.name} • ${rec.durationSeconds}s"
-                    textSize = 14f
-                    setTextColor(textColor)
-                    setPadding(0, 10, 0, 10)
-                    visibility = View.VISIBLE
-                }
-                listContainer.addView(row)
-            }
-        }
-
-        root.addView(topBar)
-        val cardParams = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 20 }
-        root.addView(statusCard, cardParams)
-        root.addView(searchInput, cardParams)
-        val smallTop = LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.MATCH_PARENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT
-        ).apply { topMargin = 10 }
-        root.addView(searchBtn, smallTop)
-        root.addView(filterRow, smallTop)
-        root.addView(listContainer, cardParams)
-
-        setContentView(ScrollView(this).apply {
-            setBackgroundColor(bgColor)
-            addView(root)
-        })
+        content.addView(lockCard)
+        scroll.addView(content)
+        rootContainer.addView(scroll)
     }
 
-    private fun getFilteredRecordings(): List<CallRecording> {
-        val baseList = when (currentFilter) {
-            "INCOMING" -> repository.getByCallType(CallRecording.CallType.INCOMING)
-            "OUTGOING" -> repository.getByCallType(CallRecording.CallType.OUTGOING)
-            "FAVORITE" -> repository.getFavorites()
-            else -> repository.getAllRecordings()
+    private fun requestNeededPermissions() {
+        val needed = mutableListOf(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.READ_PHONE_STATE
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            needed.add(Manifest.permission.POST_NOTIFICATIONS)
         }
-        val q = currentSearchQuery.trim().lowercase()
-        if (q.isEmpty()) return baseList
-        return baseList.filter {
-            it.title.lowercase().contains(q) || it.phoneNumber.lowercase().contains(q)
+        val missing = needed.filter {
+            ContextCompat.checkSelfPermission(this, it) != PackageManager.PERMISSION_GRANTED
+        }
+        if (missing.isEmpty()) {
+            recordingEnabled = true
+            prefs.edit().putBoolean("recording_enabled", true).apply()
+            startRecordingServiceSafe()
+            showMainAppScreen()
+        } else {
+            permissionLauncher.launch(missing.toTypedArray())
+        }
+    }
+
+    private fun startRecordingServiceSafe() {
+        runCatching {
+            val intent = Intent(this, CallRecordingService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                startForegroundService(intent)
+            } else {
+                startService(intent)
+            }
+        }
+    }
+
+    private fun stopRecordingServiceSafe() {
+        runCatching {
+            stopService(Intent(this, CallRecordingService::class.java))
+        }
+    }
+
+    private fun cardLayout(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+            background = pillDrawable(getColor(R.color.sky_surface), getColor(R.color.border_sky))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+    }
+
+    private fun sectionTitle(label: String): TextView {
+        return TextView(this).apply {
+            text = label
+            textSize = 16f
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(getColor(R.color.text_dark))
+        }
+    }
+
+    private fun pillDrawable(fillColor: Int, strokeColor: Int): GradientDrawable {
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(14).toFloat()
+            setColor(fillColor)
+            setStroke(dp(1), strokeColor)
+        }
+    }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
+}
+
+class SkyPatternView(
+    context: Context,
+    private val onPatternCompleted: (String) -> Unit
+) : View(context) {
+
+    private val dots = mutableListOf<PointF>()
+    private val selectedIndices = mutableListOf<Int>()
+    private var currentTouch = PointF()
+    private var isDrawing = false
+
+    private val dotIdlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.sky_primary_dark)
+        style = Paint.Style.FILL
+    }
+
+    private val dotActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.accent_yellow)
+        style = Paint.Style.FILL
+    }
+
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.accent_yellow)
+        strokeWidth = 10f
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        dots.clear()
+        val padX = w / 6f
+        val padY = h / 6f
+        val stepX = (w - 2 * padX) / 2f
+        val stepY = (h - 2 * padY) / 2f
+        for (row in 0..2) {
+            for (col in 0..2) {
+                dots.add(PointF(padX + col * stepX, padY + row * stepY))
+            }
+        }
+    }
+
+    override fun onDraw(canvas: Canvas) {
+        super.onDraw(canvas)
+        if (selectedIndices.size > 1) {
+            for (i in 0 until selectedIndices.size - 1) {
+                val p1 = dots[selectedIndices[i]]
+                val p2 = dots[selectedIndices[i + 1]]
+                canvas.drawLine(p1.x, p1.y, p2.x, p2.y, linePaint)
+            }
+        }
+        if (isDrawing && selectedIndices.isNotEmpty()) {
+            val last = dots[selectedIndices.last()]
+            canvas.drawLine(last.x, last.y, currentTouch.x, currentTouch.y, linePaint)
+        }
+        dots.forEachIndexed { idx, pt ->
+            val paint = if (selectedIndices.contains(idx)) dotActivePaint else dotIdlePaint
+            canvas.drawCircle(pt.x, pt.y, 20f, paint)
+        }
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        parent?.requestDisallowInterceptTouchEvent(true)
+        currentTouch = PointF(event.x, event.y)
+        when (event.action) {
+            MotionEvent.ACTION_DOWN -> {
+                selectedIndices.clear()
+                isDrawing = true
+                checkHit(event.x, event.y)
+                invalidate()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (isDrawing) {
+                    checkHit(event.x, event.y)
+                    invalidate()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (isDrawing) {
+                    val result = selectedIndices.joinToString("-")
+                    selectedIndices.clear()
+                    isDrawing = false
+                    invalidate()
+                    if (result.isNotEmpty()) {
+                        onPatternCompleted(result)
+                    }
+                }
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun checkHit(x: Float, y: Float) {
+        val hitRadius = 46f
+        dots.forEachIndexed { index, pt ->
+            val dx = x - pt.x
+            val dy = y - pt.y
+            if (!selectedIndices.contains(index) && (dx * dx + dy * dy) <= hitRadius * hitRadius) {
+                selectedIndices.add(index)
+            }
         }
     }
 }
