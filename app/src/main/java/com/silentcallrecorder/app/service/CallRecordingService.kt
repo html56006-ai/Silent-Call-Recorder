@@ -1,66 +1,53 @@
-package com.silentcallrecorder.app.service
+package com.silentcallrecorder.app
 
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.Service
+import android.content.Context
 import android.content.Intent
+import android.content.pm.ServiceInfo
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
-import com.silentcallrecorder.app.data.RecorderSettings
-import com.silentcallrecorder.app.model.CallRecording
+import androidx.core.app.NotificationCompat
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class CallRecordingService : Service() {
 
     private var mediaRecorder: MediaRecorder? = null
-    private var currentOutputFile: File? = null
+    private var currentFilePath: String? = null
     private var isRecording = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        startAsForeground()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val settings = RecorderSettings(this)
-        if (!settings.isRecorderEnabled) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
+        startAsForeground()
         when (intent?.action) {
-            ACTION_START_RECORDING -> {
-                val sourceName = intent.getStringExtra(EXTRA_SOURCE_TYPE) ?: CallRecording.SourceType.SIM_CALL.name
-                val sourceType = try {
-                    CallRecording.SourceType.valueOf(sourceName)
-                } catch (_: IllegalArgumentException) {
-                    CallRecording.SourceType.SIM_CALL
-                }
-
-                if (shouldRecordSource(settings, sourceType) && !isRecording) {
-                    startAudioRecording(sourceType)
-                }
-            }
-            ACTION_STOP_RECORDING -> {
-                stopAudioRecording()
-                stopSelf()
-            }
+            ACTION_START_RECORDING -> startRecordingInternal()
+            ACTION_STOP_RECORDING -> stopRecordingInternal()
         }
-
-        return START_NOT_STICKY
+        return START_STICKY
     }
 
-    private fun shouldRecordSource(settings: RecorderSettings, source: CallRecording.SourceType): Boolean {
-        return when (source) {
-            CallRecording.SourceType.SIM_CALL -> settings.recordSimCalls
-            CallRecording.SourceType.WHATSAPP_AUDIO -> settings.recordWhatsAppAudio
-            CallRecording.SourceType.WHATSAPP_VIDEO_AUDIO_ONLY -> settings.recordWhatsAppVideoAudioOnly
-        }
-    }
-
-    private fun startAudioRecording(source: CallRecording.SourceType) {
+    private fun startRecordingInternal() {
+        if (isRecording) return
         try {
-            val vaultDir = File(filesDir, "vault_audio").apply {
+            val outDir = File(getExternalFilesDir(null), "Recordings").apply {
                 if (!exists()) mkdirs()
             }
-            val fileName = "${source.name}_${System.currentTimeMillis()}.m4a"
-            val outputFile = File(vaultDir, fileName)
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+            val outFile = File(outDir, "Call_$stamp.m4a")
+            currentFilePath = outFile.absolutePath
 
             val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 MediaRecorder(this)
@@ -73,57 +60,78 @@ class CallRecordingService : Service() {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setOutputFile(outputFile.absolutePath)
+                setOutputFile(outFile.absolutePath)
                 prepare()
                 start()
             }
 
             mediaRecorder = recorder
-            currentOutputFile = outputFile
             isRecording = true
         } catch (_: Exception) {
-            cleanupRecorder()
+            stopRecordingInternal()
         }
     }
 
-    private fun stopAudioRecording() {
+    private fun stopRecordingInternal() {
         try {
             mediaRecorder?.apply {
                 stop()
                 release()
             }
         } catch (_: Exception) {
-            currentOutputFile?.let { file ->
-                if (file.exists()) file.delete()
+            currentFilePath?.let { path ->
+                runCatching { File(path).delete() }
             }
         } finally {
             mediaRecorder = null
-            currentOutputFile = null
             isRecording = false
+            currentFilePath = null
         }
-    }
-
-    private fun cleanupRecorder() {
-        try {
-            mediaRecorder?.release()
-        } catch (_: Exception) {
-        }
-        currentOutputFile?.let { file ->
-            if (file.exists()) file.delete()
-        }
-        mediaRecorder = null
-        currentOutputFile = null
-        isRecording = false
     }
 
     override fun onDestroy() {
-        stopAudioRecording()
+        stopRecordingInternal()
         super.onDestroy()
     }
 
+    private fun startAsForeground() {
+        val notification = buildNotification()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            startForeground(
+                NOTIFICATION_ID,
+                notification,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            )
+        } else {
+            startForeground(NOTIFICATION_ID, notification)
+        }
+    }
+
+    private fun buildNotification(): Notification {
+        return NotificationCompat.Builder(this, CHANNEL_ID)
+            .setContentTitle("Silent Call Recorder")
+            .setContentText("Call recording monitor active")
+            .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+            .setOngoing(true)
+            .build()
+    }
+
+    private fun createNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                CHANNEL_ID,
+                "Call Recorder Service",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            manager.createNotificationChannel(channel)
+        }
+    }
+
     companion object {
-        const val ACTION_START_RECORDING = "com.silentcallrecorder.app.action.START_RECORDING"
-        const val ACTION_STOP_RECORDING = "com.silentcallrecorder.app.action.STOP_RECORDING"
-        const val EXTRA_SOURCE_TYPE = "extra_source_type"
+        const val CHANNEL_ID = "scr_service_channel"
+        const val NOTIFICATION_ID = 1001
+        const val ACTION_START_RECORDING = "com.silentcallrecorder.app.START_RECORDING"
+        const val ACTION_STOP_RECORDING = "com.silentcallrecorder.app.STOP_RECORDING"
     }
 }
