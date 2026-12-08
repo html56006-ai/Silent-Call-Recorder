@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.SilentCallRecorder" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="colorPrimary">@color/accent_soft_teal</item>
+        <item name="colorOnPrimary">@color/text_soft_ivory</item>
+        <item name="android:windowBackground">@color/bg_mid_slate</item>
+        <item name="colorSurface">@color/surface_card_mid</item>
+        <item name="colorOnSurface">@color/text_soft_ivory</item>
+        <item name="android:statusBarColor">@color/bg_mid_slate</item>
+        <item name="android:navigationBarColor">@color/surface_card_mid</item>
+    </style>
+</resources>
