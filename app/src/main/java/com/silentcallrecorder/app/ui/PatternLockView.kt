@@ -3,131 +3,123 @@ package com.silentcallrecorder.app.ui
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
+import android.graphics.PointF
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
-import androidx.core.content.ContextCompat
 import com.silentcallrecorder.app.R
-import kotlin.math.hypot
 
 class PatternLockView @JvmOverloads constructor(
     context: Context,
-    attrs: AttributeSet? = null
-) : View(context, attrs) {
+    attrs: AttributeSet? = null,
+    defStyleAttr: Int = 0
+) : View(context, attrs, defStyleAttr) {
 
     var onPatternComplete: ((String) -> Unit)? = null
 
-    private val selectedDots = mutableListOf<Int>()
-    private var currentX = -1f
-    private var currentY = -1f
+    private val dots = mutableListOf<PointF>()
+    private val selectedIndices = mutableListOf<Int>()
+    private var currentTouch = PointF()
     private var isDrawing = false
 
-    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.text_muted_silver)
-        style = Paint.Style.FILL
-    }
-
-    private val activeDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.accent_soft_teal)
+    private val dotIdlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.sky_primary_dark)
         style = Paint.Style.FILL
     }
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.border_subtle)
+        color = context.getColor(R.color.border_sky)
         style = Paint.Style.STROKE
         strokeWidth = 4f
     }
 
-    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = ContextCompat.getColor(context, R.color.accent_soft_teal)
-        style = Paint.Style.STROKE
-        strokeWidth = 8f
-        strokeCap = Paint.Cap.ROUND
-        strokeJoin = Paint.Join.ROUND
+    private val dotActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.accent_yellow)
+        style = Paint.Style.FILL
     }
 
-    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val size = minOf(
-            MeasureSpec.getSize(widthMeasureSpec),
-            MeasureSpec.getSize(heightMeasureSpec)
-        ).coerceAtLeast(300)
-        setMeasuredDimension(size, size)
+    private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = context.getColor(R.color.accent_yellow)
+        strokeWidth = 10f
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        dots.clear()
+        val padX = w / 6f
+        val padY = h / 6f
+        val stepX = (w - 2 * padX) / 2f
+        val stepY = (h - 2 * padY) / 2f
+        for (row in 0..2) {
+            for (col in 0..2) {
+                dots.add(PointF(padX + col * stepX, padY + row * stepY))
+            }
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val cellSize = width / 3f
-        val dotRadius = cellSize * 0.10f
-        val ringRadius = cellSize * 0.24f
-
-        if (selectedDots.isNotEmpty()) {
-            for (i in 0 until selectedDots.size - 1) {
-                val (x1, y1) = getDotCenter(selectedDots[i], cellSize)
-                val (x2, y2) = getDotCenter(selectedDots[i + 1], cellSize)
-                canvas.drawLine(x1, y1, x2, y2, linePaint)
-            }
-            if (isDrawing && currentX >= 0f && currentY >= 0f) {
-                val (lastX, lastY) = getDotCenter(selectedDots.last(), cellSize)
-                canvas.drawLine(lastX, lastY, currentX, currentY, linePaint)
+        if (selectedIndices.size > 1) {
+            for (i in 0 until selectedIndices.size - 1) {
+                val p1 = dots[selectedIndices[i]]
+                val p2 = dots[selectedIndices[i + 1]]
+                canvas.drawLine(p1.x, p1.y, p2.x, p2.y, linePaint)
             }
         }
-
-        for (index in 0 until 9) {
-            val (cx, cy) = getDotCenter(index, cellSize)
-            val isSelected = selectedDots.contains(index)
-            canvas.drawCircle(cx, cy, ringRadius, ringPaint)
-            canvas.drawCircle(cx, cy, dotRadius, if (isSelected) activeDotPaint else dotPaint)
+        if (isDrawing && selectedIndices.isNotEmpty()) {
+            val last = dots[selectedIndices.last()]
+            canvas.drawLine(last.x, last.y, currentTouch.x, currentTouch.y, linePaint)
+        }
+        dots.forEachIndexed { idx, pt ->
+            canvas.drawCircle(pt.x, pt.y, 34f, ringPaint)
+            val paint = if (selectedIndices.contains(idx)) dotActivePaint else dotIdlePaint
+            canvas.drawCircle(pt.x, pt.y, 18f, paint)
         }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val cellSize = width / 3f
-        val hitRadius = cellSize * 0.30f
-
+        parent?.requestDisallowInterceptTouchEvent(true)
+        currentTouch = PointF(event.x, event.y)
         when (event.action) {
             MotionEvent.ACTION_DOWN -> {
-                selectedDots.clear()
+                selectedIndices.clear()
                 isDrawing = true
-                currentX = event.x
-                currentY = event.y
-                checkHit(event.x, event.y, cellSize, hitRadius)
+                checkHit(event.x, event.y)
                 invalidate()
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                currentX = event.x
-                currentY = event.y
-                checkHit(event.x, event.y, cellSize, hitRadius)
-                invalidate()
+                if (isDrawing) {
+                    checkHit(event.x, event.y)
+                    invalidate()
+                }
                 return true
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                isDrawing = false
-                if (selectedDots.isNotEmpty()) {
-                    val sequence = selectedDots.joinToString("") { (it + 1).toString() }
-                    onPatternComplete?.invoke(sequence)
+                if (isDrawing) {
+                    val result = selectedIndices.joinToString("-")
+                    selectedIndices.clear()
+                    isDrawing = false
+                    invalidate()
+                    if (result.isNotEmpty()) {
+                        onPatternComplete?.invoke(result)
+                    }
                 }
-                selectedDots.clear()
-                invalidate()
                 return true
             }
         }
         return super.onTouchEvent(event)
     }
 
-    private fun checkHit(x: Float, y: Float, cellSize: Float, hitRadius: Float) {
-        for (index in 0 until 9) {
-            if (selectedDots.contains(index)) continue
-            val (cx, cy) = getDotCenter(index, cellSize)
-            if (hypot((x - cx).toDouble(), (y - cy).toDouble()) <= hitRadius) {
-                selectedDots.add(index)
+    private fun checkHit(x: Float, y: Float) {
+        val hitRadius = 48f
+        dots.forEachIndexed { index, pt ->
+            val dx = x - pt.x
+            val dy = y - pt.y
+            if (!selectedIndices.contains(index) && (dx * dx + dy * dy) <= hitRadius * hitRadius) {
+                selectedIndices.add(index)
             }
         }
-    }
-
-    private fun getDotCenter(index: Int, cellSize: Float): Pair<Float, Float> {
-        val row = index / 3
-        val col = index % 3
-        return Pair(col * cellSize + cellSize / 2f, row * cellSize + cellSize / 2f)
     }
 }
