@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
 import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
@@ -294,7 +295,6 @@ class MainActivity : AppCompatActivity() {
         val battOk = isBatteryUnrestricted()
         val allSetupComplete = coreOk && accOk && overlayOk && battOk
 
-        // Top Card
         val topCard = cardLayout()
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -372,7 +372,6 @@ class MainActivity : AppCompatActivity() {
         topCard.addView(enableDisableBtn)
         content.addView(topCard)
 
-        // Required Setup & Permissions Card (Stays visible until every required toggle/permission is ON)
         if (!allSetupComplete) {
             val setupCard = cardLayout().apply {
                 (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
@@ -421,7 +420,6 @@ class MainActivity : AppCompatActivity() {
             content.addView(setupCard)
         }
 
-        // Recordings List Card
         val listCard = cardLayout().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
         }
@@ -477,7 +475,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val playBtn = Button(this).apply {
-                    text = "Play"
+                    text = "PLAY"
                     textSize = 12f
                     setTextColor(getColor(R.color.white))
                     background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
@@ -668,16 +666,28 @@ class MainActivity : AppCompatActivity() {
 
     private fun playAudioFile(file: File) {
         releasePlayer()
-        runCatching {
-            mediaPlayer = MediaPlayer().apply {
+        if (!file.exists() || file.length() < 2048L) {
+            Toast.makeText(this, "Recording file is too short or incomplete to play.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
                 setDataSource(file.absolutePath)
                 prepare()
                 start()
                 setOnCompletionListener { releasePlayer() }
             }
+            mediaPlayer = player
             Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
-        }.onFailure {
-            Toast.makeText(this, "Unable to play file.", Toast.LENGTH_SHORT).show()
+        } catch (ex: Exception) {
+            releasePlayer()
+            Toast.makeText(this, "Cannot play this file (${ex.javaClass.simpleName}).", Toast.LENGTH_SHORT).show()
         }
     }
 
