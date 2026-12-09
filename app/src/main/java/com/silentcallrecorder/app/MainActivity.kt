@@ -1,6 +1,8 @@
 package com.silentcallrecorder.app
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -10,13 +12,17 @@ import android.graphics.PointF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaPlayer
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -26,7 +32,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -51,11 +56,9 @@ class MainActivity : AppCompatActivity() {
         if (audioOk && phoneOk) {
             recordingEnabled = true
             prefs.edit().putBoolean("recording_enabled", true).apply()
-            Toast.makeText(this, "Recording enabled.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Core permissions allowed.", Toast.LENGTH_SHORT).show()
         } else {
-            recordingEnabled = false
-            prefs.edit().putBoolean("recording_enabled", false).apply()
-            Toast.makeText(this, "Microphone & Phone permissions are needed.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Allow Microphone & Phone permissions to record.", Toast.LENGTH_SHORT).show()
         }
         showMainRecordingsScreen()
     }
@@ -82,6 +85,13 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        if (!hasAnyLockConfigured() || sessionUnlocked) {
+            showMainRecordingsScreen()
+        }
+    }
+
     override fun onDestroy() {
         releasePlayer()
         super.onDestroy()
@@ -99,6 +109,39 @@ class MainActivity : AppCompatActivity() {
         val pat = prefs.getString("lock_pattern", null)
         val pin = prefs.getString("lock_pin", null)
         return !pat.isNullOrEmpty() || !pin.isNullOrEmpty()
+    }
+
+    private fun isAccessibilityServiceEnabled(): Boolean {
+        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
+        val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+        val expected = ComponentName(this, CallMonitorAccessibilityService::class.java)
+        return enabledServices.any {
+            val svc = it.resolveInfo?.serviceInfo ?: return@any false
+            ComponentName(svc.packageName, svc.name) == expected
+        }
+    }
+
+    private fun isOverlayAllowed(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            Settings.canDrawOverlays(this)
+        } else {
+            true
+        }
+    }
+
+    private fun isBatteryUnrestricted(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(packageName) == true
+        } else {
+            true
+        }
+    }
+
+    private fun areCorePermissionsGranted(): Boolean {
+        val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val phone = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
+        return mic && phone
     }
 
     private fun showUnlockScreen() {
@@ -245,7 +288,13 @@ class MainActivity : AppCompatActivity() {
             setPadding(dp(18), dp(20), dp(18), dp(28))
         }
 
-        // Top Card: Title, Status, Security Button, Single Enable/Disable Button
+        val coreOk = areCorePermissionsGranted()
+        val accOk = isAccessibilityServiceEnabled()
+        val overlayOk = isOverlayAllowed()
+        val battOk = isBatteryUnrestricted()
+        val allSetupComplete = coreOk && accOk && overlayOk && battOk
+
+        // Top Card
         val topCard = cardLayout()
         val headerRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -265,7 +314,11 @@ class MainActivity : AppCompatActivity() {
         }
 
         val badge = TextView(this).apply {
-            text = if (recordingEnabled) "RECORDING: ENABLED" else "RECORDING: DISABLED"
+            text = when {
+                !allSetupComplete -> "SETUP REQUIRED (TURN ON ITEMS BELOW)"
+                recordingEnabled -> "RECORDING: ENABLED"
+                else -> "RECORDING: DISABLED"
+            }
             textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(getColor(R.color.text_dark))
@@ -310,7 +363,6 @@ class MainActivity : AppCompatActivity() {
                     recordingEnabled = false
                     prefs.edit().putBoolean("recording_enabled", false).apply()
                     stopRecordingServiceSafe()
-                    Toast.makeText(this@MainActivity, "Recording disabled.", Toast.LENGTH_SHORT).show()
                     showMainRecordingsScreen()
                 } else {
                     requestNeededPermissions()
@@ -320,11 +372,71 @@ class MainActivity : AppCompatActivity() {
         topCard.addView(enableDisableBtn)
         content.addView(topCard)
 
+        // Required Setup & Permissions Card (Stays visible until every required toggle/permission is ON)
+        if (!allSetupComplete) {
+            val setupCard = cardLayout().apply {
+                (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+            }
+            setupCard.addView(sectionTitle("Setup & System Permissions (Turn All ON)"))
+            val setupHint = TextView(this).apply {
+                text = "Tap each OFF item below and turn it ON in device settings so call monitoring can run."
+                textSize = 12f
+                setTextColor(getColor(R.color.text_muted))
+                setPadding(0, dp(4), 0, dp(8))
+            }
+            setupCard.addView(setupHint)
+
+            setupCard.addView(
+                permissionRow("1. Mic, Phone & Notification", coreOk) {
+                    requestNeededPermissions()
+                }
+            )
+            setupCard.addView(
+                permissionRow("2. Accessibility Service", accOk) {
+                    runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+                }
+            )
+            setupCard.addView(
+                permissionRow("3. Display Over Other Apps", overlayOk) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        runCatching {
+                            startActivity(
+                                Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
+                            )
+                        }
+                    }
+                }
+            )
+            setupCard.addView(
+                permissionRow("4. Battery Unrestricted", battOk) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        runCatching {
+                            startActivity(
+                                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+                            )
+                        }
+                    }
+                }
+            )
+            content.addView(setupCard)
+        }
+
         // Recordings List Card
         val listCard = cardLayout().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
         }
         listCard.addView(sectionTitle("Saved Recordings"))
+
+        val lastStatus = prefs.getString("last_rec_status", null)
+        if (!lastStatus.isNullOrEmpty()) {
+            val statusLine = TextView(this).apply {
+                text = "Last status: $lastStatus"
+                textSize = 12f
+                setTextColor(getColor(R.color.text_muted))
+                setPadding(0, dp(4), 0, dp(6))
+            }
+            listCard.addView(statusLine)
+        }
 
         val recordingsDir = File(getExternalFilesDir(null), "Recordings")
         val files = recordingsDir.listFiles()
@@ -334,7 +446,7 @@ class MainActivity : AppCompatActivity() {
 
         if (files.isEmpty()) {
             val emptyMsg = TextView(this).apply {
-                text = "No recordings yet. Enable recording above and place a call to test."
+                text = "No recordings saved yet. Turn ON permissions above, enable recording, and test a call."
                 textSize = 13f
                 setTextColor(getColor(R.color.text_muted))
                 setPadding(0, dp(8), 0, dp(4))
@@ -369,30 +481,14 @@ class MainActivity : AppCompatActivity() {
                     textSize = 12f
                     setTextColor(getColor(R.color.white))
                     background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
-                    setPadding(dp(12), dp(6), dp(12), dp(6))
+                    setPadding(dp(14), dp(6), dp(14), dp(6))
                     setOnClickListener {
                         playAudioFile(file)
                     }
                 }
 
-                val shareBtn = Button(this).apply {
-                    text = "Share"
-                    textSize = 12f
-                    setTextColor(getColor(R.color.text_dark))
-                    background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
-                    setPadding(dp(12), dp(6), dp(12), dp(6))
-                    layoutParams = LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { leftMargin = dp(6) }
-                    setOnClickListener {
-                        shareAudioFile(file)
-                    }
-                }
-
                 row.addView(meta)
                 row.addView(playBtn)
-                row.addView(shareBtn)
                 listCard.addView(row)
             }
         }
@@ -400,6 +496,42 @@ class MainActivity : AppCompatActivity() {
         content.addView(listCard)
         scroll.addView(content)
         rootContainer.addView(scroll)
+    }
+
+    private fun permissionRow(label: String, isOn: Boolean, onAction: () -> Unit): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            background = pillDrawable(getColor(R.color.sky_card_alt), getColor(R.color.border_sky))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(6) }
+
+            val title = TextView(this@MainActivity).apply {
+                text = label
+                textSize = 12f
+                setTextColor(getColor(R.color.text_dark))
+                layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+
+            val actionBtn = Button(this@MainActivity).apply {
+                text = if (isOn) "ON" else "TURN ON"
+                textSize = 11f
+                setTextColor(getColor(R.color.text_dark))
+                background = pillDrawable(
+                    if (isOn) getColor(R.color.border_sky) else getColor(R.color.accent_yellow),
+                    getColor(R.color.accent_yellow)
+                )
+                setPadding(dp(10), dp(4), dp(10), dp(4))
+                isEnabled = !isOn
+                setOnClickListener { onAction() }
+            }
+
+            addView(title)
+            addView(actionBtn)
+        }
     }
 
     private fun showSecurityPage() {
@@ -546,24 +678,6 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
         }.onFailure {
             Toast.makeText(this, "Unable to play file.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun shareAudioFile(file: File) {
-        runCatching {
-            val uri = FileProvider.getUriForFile(
-                this,
-                "${packageName}.fileprovider",
-                file
-            )
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "audio/*"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(shareIntent, "Share Recording"))
-        }.onFailure {
-            Toast.makeText(this, "Sharing is not configured for this path yet.", Toast.LENGTH_SHORT).show()
         }
     }
 
