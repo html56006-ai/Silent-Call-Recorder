@@ -7,6 +7,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
 import android.os.IBinder
@@ -40,8 +41,18 @@ class CallRecordingService : Service() {
         return START_STICKY
     }
 
+    private fun ensureMicNotMuted() {
+        runCatching {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+            if (am != null && am.isMicrophoneMute) {
+                am.isMicrophoneMute = false
+            }
+        }
+    }
+
     private fun startRecordingInternal(directionTag: String) {
         if (isRecording) return
+        ensureMicNotMuted()
         startAsForeground("Recording $directionTag audio...")
 
         val prefs = getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
@@ -52,14 +63,19 @@ class CallRecordingService : Service() {
         val outFile = File(outDir, "${directionTag}_$stamp.mp3")
         currentFilePath = outFile.absolutePath
 
-        val sources = listOf(
-            MediaRecorder.AudioSource.MIC,
-            MediaRecorder.AudioSource.CAMCORDER,
-            MediaRecorder.AudioSource.DEFAULT
-        )
+        val sources = mutableListOf(
+            MediaRecorder.AudioSource.MIC
+        ).apply {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                add(MediaRecorder.AudioSource.UNPROCESSED)
+            }
+            add(MediaRecorder.AudioSource.CAMCORDER)
+            add(MediaRecorder.AudioSource.DEFAULT)
+        }
 
         for (source in sources) {
             try {
+                ensureMicNotMuted()
                 val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     MediaRecorder(this)
                 } else {
@@ -70,15 +86,13 @@ class CallRecordingService : Service() {
                     setAudioSource(source)
                     setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setAudioEncodingBitRate(128000)
-                    setAudioSamplingRate(44100)
                     setOutputFile(outFile.absolutePath)
                     prepare()
                     start()
                 }
                 mediaRecorder = recorder
                 isRecording = true
-                prefs.edit().putString("last_rec_status", "Recording ($source): ${outFile.name}").apply()
+                prefs.edit().putString("last_rec_status", "Recording with voice capture: ${outFile.name}").apply()
                 return
             } catch (_: Exception) {
                 runCatching { File(outFile.absolutePath).delete() }
@@ -88,7 +102,7 @@ class CallRecordingService : Service() {
         isRecording = false
         currentFilePath = null
         removeForegroundNotification()
-        prefs.edit().putString("last_rec_status", "Audio source locked by device OS").apply()
+        prefs.edit().putString("last_rec_status", "Mic capture failed on this call").apply()
     }
 
     private fun stopRecordingInternal() {
@@ -100,7 +114,7 @@ class CallRecordingService : Service() {
             }
             currentFilePath?.let { path ->
                 val f = File(path)
-                if (f.exists() && f.length() >= 4096L) {
+                if (f.exists() && f.length() >= 1024L) {
                     prefs.edit().putString("last_rec_status", "Saved: ${f.name} (${f.length() / 1024} KB)").apply()
                 } else {
                     runCatching { f.delete() }
@@ -112,6 +126,7 @@ class CallRecordingService : Service() {
             mediaRecorder = null
             isRecording = false
             currentFilePath = null
+            ensureMicNotMuted()
             removeForegroundNotification()
         }
     }
