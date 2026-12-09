@@ -9,9 +9,14 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.MediaRecorder
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
@@ -45,6 +50,10 @@ class MainActivity : AppCompatActivity() {
     private var recordingEnabled = false
     private var sessionUnlocked = false
     private var playlist: List<File> = emptyList()
+    private var currentTrackIndex: Int = -1
+    private var mediaPlayer: MediaPlayer? = null
+    private var testRecorder: MediaRecorder? = null
+    private val uiHandler = Handler(Looper.getMainLooper())
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -90,6 +99,75 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onDestroy() {
+        uiHandler.removeCallbacksAndMessages(null)
+        stopTestRecorderSafe()
+        stopPlayerCompletely()
+        super.onDestroy()
+    }
+
+    private fun stopPlayerCompletely() {
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+        currentTrackIndex = -1
+    }
+
+    private fun stopTestRecorderSafe() {
+        runCatching {
+            testRecorder?.stop()
+            testRecorder?.release()
+        }
+        testRecorder = null
+    }
+
+    private fun runQuickVoiceTest() {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestNeededPermissions()
+            return
+        }
+        stopTestRecorderSafe()
+        val outDir = File(getExternalFilesDir(null), "Recordings").apply {
+            if (!exists()) mkdirs()
+        }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
+        val outFile = File(outDir, "TEST_VOICE_$stamp.m4a")
+
+        try {
+            val rec = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                MediaRecorder(this)
+            } else {
+                @Suppress("DEPRECATION")
+                MediaRecorder()
+            }
+            rec.apply {
+                setAudioSource(MediaRecorder.AudioSource.MIC)
+                setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setOutputFile(outFile.absolutePath)
+                prepare()
+                start()
+            }
+            testRecorder = rec
+            Toast.makeText(this, "Speak now... recording 5s voice test", Toast.LENGTH_SHORT).show()
+
+            uiHandler.postDelayed({
+                stopTestRecorderSafe()
+                showMainRecordingsScreen()
+                if (outFile.exists() && outFile.length() > 0L) {
+                    val idx = playlist.indexOfFirst { it.absolutePath == outFile.absolutePath }
+                    if (idx >= 0) {
+                        playTrackAt(idx)
+                    }
+                }
+            }, 5000L)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Voice test error: ${e.message}", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun hasAnyLockConfigured(): Boolean {
         val pat = prefs.getString("lock_pattern", null)
         val pin = prefs.getString("lock_pin", null)
@@ -123,6 +201,7 @@ class MainActivity : AppCompatActivity() {
         return when {
             fileName.startsWith("IN_", ignoreCase = true) -> "Incoming"
             fileName.startsWith("OUT_", ignoreCase = true) -> "Outgoing"
+            fileName.startsWith("TEST_VOICE_", ignoreCase = true) -> "Voice Test"
             else -> "Call"
         }
     }
@@ -351,6 +430,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
         topCard.addView(enableDisableBtn)
+
+        val voiceTestBtn = Button(this).apply {
+            text = "Test Voice Rec (5s)"
+            textSize = 12f
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                runQuickVoiceTest()
+            }
+        }
+        topCard.addView(voiceTestBtn)
+
         content.addView(topCard)
 
         if (!allSetupComplete) {
@@ -401,7 +497,7 @@ class MainActivity : AppCompatActivity() {
 
         if (playlist.isEmpty()) {
             val emptyMsg = TextView(this).apply {
-                text = "No recordings yet. Enable recording above and place a call."
+                text = "No recordings yet. Enable recording above or tap Test Voice Rec (5s)."
                 textSize = 13f
                 setTextColor(getColor(R.color.text_muted))
                 setPadding(0, dp(8), 0, dp(4))
@@ -472,18 +568,52 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playTrackAt(index: Int) {
-        if (index !in playlist.indices) return
-        val paths = ArrayList(playlist.map { it.absolutePath })
-        val intent = Intent(this, AudioPlayerService::class.java).apply {
-            action = AudioPlayerService.ACTION_PLAY_QUEUE
-            putStringArrayListExtra(AudioPlayerService.EXTRA_PATHS, paths)
-            putExtra(AudioPlayerService.EXTRA_START_INDEX, index)
+        if (index !in playlist.indices) {
+            stopPlayerCompletely()
+            return
         }
+        val file = playlist[index]
+        stopPlayerCompletely()
+
         try {
-            startService(intent)
-            Toast.makeText(this, "Playing ${playlist[index].name}", Toast.LENGTH_SHORT).show()
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(file.absolutePath)
+                setOnCompletionListener {
+                    playNextTrack()
+                }
+                setOnErrorListener { _, _, _ ->
+                    stopPlayerCompletely()
+                    openInExternalPlayer(file)
+                    true
+                }
+                prepare()
+                start()
+            }
+            mediaPlayer = mp
+            currentTrackIndex = index
+            Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
-            openInExternalPlayer(playlist[index])
+            stopPlayerCompletely()
+            openInExternalPlayer(file)
+        }
+    }
+
+    private fun playNextTrack() {
+        if (playlist.isEmpty()) {
+            stopPlayerCompletely()
+            return
+        }
+        val nextIdx = if (currentTrackIndex >= 0) currentTrackIndex + 1 else 0
+        if (nextIdx in playlist.indices) {
+            playTrackAt(nextIdx)
+        } else {
+            stopPlayerCompletely()
         }
     }
 
@@ -504,7 +634,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteAudioFile(file: File) {
-        runCatching { stopService(Intent(this, AudioPlayerService::class.java)) }
+        stopPlayerCompletely()
         val deleted = runCatching { file.delete() }.getOrDefault(false)
         if (deleted) {
             Toast.makeText(this, "Deleted ${file.name}", Toast.LENGTH_SHORT).show()
