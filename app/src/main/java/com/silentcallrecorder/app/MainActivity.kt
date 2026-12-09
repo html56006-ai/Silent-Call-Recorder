@@ -27,12 +27,14 @@ import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -425,17 +427,6 @@ class MainActivity : AppCompatActivity() {
         }
         listCard.addView(sectionTitle("Saved Recordings"))
 
-        val lastStatus = prefs.getString("last_rec_status", null)
-        if (!lastStatus.isNullOrEmpty()) {
-            val statusLine = TextView(this).apply {
-                text = "Last status: $lastStatus"
-                textSize = 12f
-                setTextColor(getColor(R.color.text_muted))
-                setPadding(0, dp(4), 0, dp(6))
-            }
-            listCard.addView(statusLine)
-        }
-
         val recordingsDir = File(getExternalFilesDir(null), "Recordings")
         val files = recordingsDir.listFiles()
             ?.filter { it.isFile && it.length() > 0L }
@@ -479,14 +470,31 @@ class MainActivity : AppCompatActivity() {
                     textSize = 12f
                     setTextColor(getColor(R.color.white))
                     background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
-                    setPadding(dp(14), dp(6), dp(14), dp(6))
+                    setPadding(dp(12), dp(6), dp(12), dp(6))
                     setOnClickListener {
                         playAudioFile(file)
                     }
                 }
 
+                val moreBtn = Button(this).apply {
+                    text = "⋮"
+                    textSize = 16f
+                    setTypeface(typeface, Typeface.BOLD)
+                    setTextColor(getColor(R.color.text_dark))
+                    background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+                    setPadding(dp(10), dp(4), dp(10), dp(4))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT
+                    ).apply { leftMargin = dp(6) }
+                    setOnClickListener { anchor ->
+                        showRecordingMenu(anchor, file)
+                    }
+                }
+
                 row.addView(meta)
                 row.addView(playBtn)
+                row.addView(moreBtn)
                 listCard.addView(row)
             }
         }
@@ -494,6 +502,60 @@ class MainActivity : AppCompatActivity() {
         content.addView(listCard)
         scroll.addView(content)
         rootContainer.addView(scroll)
+    }
+
+    private fun showRecordingMenu(anchor: View, file: File) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, "Play Audio")
+        popup.menu.add(0, 2, 1, "Share Recording")
+        popup.menu.add(0, 3, 2, "Delete Recording")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> playAudioFile(file)
+                2 -> shareAudioFile(file)
+                3 -> deleteAudioFile(file)
+            }
+            true
+        }
+        popup.show()
+    }
+
+    private fun deleteAudioFile(file: File) {
+        releasePlayer()
+        val deleted = runCatching { file.delete() }.getOrDefault(false)
+        if (deleted) {
+            Toast.makeText(this, "Deleted ${file.name}", Toast.LENGTH_SHORT).show()
+        } else {
+            Toast.makeText(this, "Could not delete file.", Toast.LENGTH_SHORT).show()
+        }
+        showMainRecordingsScreen()
+    }
+
+    private fun shareAudioFile(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(shareIntent, "Share Recording"))
+        } catch (_: Exception) {
+            Toast.makeText(this, "Unable to share this file.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun openInExternalPlayer(file: File) {
+        try {
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+            val viewIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "audio/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(viewIntent, "Play with Audio App"))
+        } catch (_: Exception) {
+            Toast.makeText(this, "No compatible audio player found for this file.", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun permissionRow(label: String, isOn: Boolean, onAction: () -> Unit): LinearLayout {
@@ -666,8 +728,8 @@ class MainActivity : AppCompatActivity() {
 
     private fun playAudioFile(file: File) {
         releasePlayer()
-        if (!file.exists() || file.length() < 2048L) {
-            Toast.makeText(this, "Recording file is too short or incomplete to play.", Toast.LENGTH_SHORT).show()
+        if (!file.exists() || file.length() <= 0L) {
+            Toast.makeText(this, "Recording file is empty.", Toast.LENGTH_SHORT).show()
             return
         }
         try {
@@ -685,9 +747,9 @@ class MainActivity : AppCompatActivity() {
             }
             mediaPlayer = player
             Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
-        } catch (ex: Exception) {
+        } catch (_: Exception) {
             releasePlayer()
-            Toast.makeText(this, "Cannot play this file (${ex.javaClass.simpleName}).", Toast.LENGTH_SHORT).show()
+            openInExternalPlayer(file)
         }
     }
 
