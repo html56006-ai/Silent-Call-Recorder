@@ -9,8 +9,6 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.media.AudioAttributes
-import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -45,10 +43,8 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var rootContainer: LinearLayout
     private var recordingEnabled = false
-    private var mediaPlayer: MediaPlayer? = null
     private var sessionUnlocked = false
     private var playlist: List<File> = emptyList()
-    private var currentTrackIndex: Int = -1
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -92,20 +88,6 @@ class MainActivity : AppCompatActivity() {
         if (!hasAnyLockConfigured() || sessionUnlocked) {
             showMainRecordingsScreen()
         }
-    }
-
-    override fun onDestroy() {
-        stopPlayerCompletely()
-        super.onDestroy()
-    }
-
-    private fun stopPlayerCompletely() {
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        }
-        mediaPlayer = null
-        currentTrackIndex = -1
     }
 
     private fun hasAnyLockConfigured(): Boolean {
@@ -490,58 +472,18 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playTrackAt(index: Int) {
-        if (index !in playlist.indices) {
-            stopPlayerCompletely()
-            return
+        if (index !in playlist.indices) return
+        val paths = ArrayList(playlist.map { it.absolutePath })
+        val intent = Intent(this, AudioPlayerService::class.java).apply {
+            action = AudioPlayerService.ACTION_PLAY_QUEUE
+            putStringArrayListExtra(AudioPlayerService.EXTRA_PATHS, paths)
+            putExtra(AudioPlayerService.EXTRA_START_INDEX, index)
         }
-        val file = playlist[index]
-        runCatching {
-            mediaPlayer?.stop()
-            mediaPlayer?.release()
-        }
-        mediaPlayer = null
-
         try {
-            val player = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                setDataSource(file.absolutePath)
-                setOnErrorListener { _, _, _ ->
-                    mediaPlayer = null
-                    currentTrackIndex = -1
-                    openInExternalPlayer(file)
-                    true
-                }
-                setOnCompletionListener {
-                    playNextTrack()
-                }
-                prepare()
-                start()
-            }
-            mediaPlayer = player
-            currentTrackIndex = index
-            Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
+            startService(intent)
+            Toast.makeText(this, "Playing ${playlist[index].name}", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
-            mediaPlayer = null
-            currentTrackIndex = -1
-            openInExternalPlayer(file)
-        }
-    }
-
-    private fun playNextTrack() {
-        if (playlist.isEmpty()) {
-            stopPlayerCompletely()
-            return
-        }
-        val nextIdx = if (currentTrackIndex >= 0) currentTrackIndex + 1 else 0
-        if (nextIdx in playlist.indices) {
-            playTrackAt(nextIdx)
-        } else {
-            stopPlayerCompletely()
+            openInExternalPlayer(playlist[index])
         }
     }
 
@@ -562,7 +504,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteAudioFile(file: File) {
-        stopPlayerCompletely()
+        runCatching { stopService(Intent(this, AudioPlayerService::class.java)) }
         val deleted = runCatching { file.delete() }.getOrDefault(false)
         if (deleted) {
             Toast.makeText(this, "Deleted ${file.name}", Toast.LENGTH_SHORT).show()
