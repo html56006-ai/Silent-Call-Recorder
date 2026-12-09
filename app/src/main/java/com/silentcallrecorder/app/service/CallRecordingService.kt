@@ -41,7 +41,7 @@ class CallRecordingService : Service() {
                 mainHandler.removeCallbacksAndMessages(null)
                 mainHandler.postDelayed({
                     startRecordingInternal(directionTag)
-                }, 400L)
+                }, 500L)
             }
             ACTION_STOP_RECORDING -> {
                 mainHandler.removeCallbacksAndMessages(null)
@@ -107,7 +107,7 @@ class CallRecordingService : Service() {
         isRecording = false
         currentFilePath = null
         removeForegroundNotification()
-        prefs.edit().putString("last_rec_status", "Call audio blocked by device").apply()
+        prefs.edit().putString("last_rec_status", "Call audio stream restricted by OS").apply()
     }
 
     private fun stopRecordingInternal() {
