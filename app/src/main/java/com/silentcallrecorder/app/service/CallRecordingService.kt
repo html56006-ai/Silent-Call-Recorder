@@ -7,24 +7,29 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioRecord
 import android.media.MediaRecorder
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 import androidx.core.app.NotificationCompat
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.concurrent.thread
 
 class CallRecordingService : Service() {
 
-    private var mediaRecorder: MediaRecorder? = null
-    private var currentFilePath: String? = null
+    @Volatile
     private var isRecording = false
-    private val mainHandler = Handler(Looper.getMainLooper())
+    private var recordingThread: Thread? = null
+    private var currentWavFile: File? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -37,21 +42,17 @@ class CallRecordingService : Service() {
         when (intent?.action) {
             ACTION_START_RECORDING -> {
                 val directionTag = intent.getStringExtra(EXTRA_CALL_DIRECTION) ?: "CALL"
-                startAsForeground("Recording $directionTag audio...")
-                mainHandler.removeCallbacksAndMessages(null)
-                mainHandler.postDelayed({
-                    startRecordingInternal(directionTag)
-                }, 500L)
+                startAsForeground("Auto-recording $directionTag...")
+                startPcmRecording(directionTag)
             }
             ACTION_STOP_RECORDING -> {
-                mainHandler.removeCallbacksAndMessages(null)
-                stopRecordingInternal()
+                stopPcmRecording()
             }
         }
         return START_STICKY
     }
 
-    private fun prepareAudioRouteForCallRecording() {
+    private fun unmuteMicIfNeeded() {
         runCatching {
             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
             if (am.isMicrophoneMute) {
@@ -60,17 +61,27 @@ class CallRecordingService : Service() {
         }
     }
 
-    private fun startRecordingInternal(directionTag: String) {
+    private fun startPcmRecording(directionTag: String) {
         if (isRecording) return
-        prepareAudioRouteForCallRecording()
+        unmuteMicIfNeeded()
 
         val prefs = getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
         val outDir = File(getExternalFilesDir(null), "Recordings").apply {
             if (!exists()) mkdirs()
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outFile = File(outDir, "${directionTag}_$stamp.m4a")
-        currentFilePath = outFile.absolutePath
+        val wavFile = File(outDir, "${directionTag}_$stamp.wav")
+        currentWavFile = wavFile
+
+        val sampleRate = 16000
+        val channelConfig = AudioFormat.CHANNEL_IN_MONO
+        val audioFormat = AudioFormat.ENCODING_PCM_16BIT
+        val minBuf = AudioRecord.getMinBufferSize(sampleRate, channelConfig, audioFormat)
+        if (minBuf <= 0) {
+            prefs.edit().putString("last_rec_status", "AudioRecord buffer unavailable").apply()
+            removeForegroundNotification()
+            return
+        }
 
         val sources = listOf(
             MediaRecorder.AudioSource.MIC,
@@ -78,61 +89,121 @@ class CallRecordingService : Service() {
             MediaRecorder.AudioSource.DEFAULT
         )
 
-        for (source in sources) {
-            try {
-                prepareAudioRouteForCallRecording()
-                val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    MediaRecorder(this)
+        var recorder: AudioRecord? = null
+        for (src in sources) {
+            runCatching {
+                unmuteMicIfNeeded()
+                val ar = AudioRecord(
+                    src,
+                    sampleRate,
+                    channelConfig,
+                    audioFormat,
+                    minBuf * 2
+                )
+                if (ar.state == AudioRecord.STATE_INITIALIZED) {
+                    recorder = ar
+                    return@runCatching
                 } else {
-                    @Suppress("DEPRECATION")
-                    MediaRecorder()
+                    ar.release()
                 }
-                recorder.apply {
-                    setAudioSource(source)
-                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
-                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                    setOutputFile(outFile.absolutePath)
-                    prepare()
-                    start()
-                }
-                mediaRecorder = recorder
-                isRecording = true
-                prefs.edit().putString("last_rec_status", "Recording ($directionTag): ${outFile.name}").apply()
-                return
-            } catch (_: Exception) {
-                runCatching { File(outFile.absolutePath).delete() }
             }
         }
 
-        isRecording = false
-        currentFilePath = null
-        removeForegroundNotification()
-        prefs.edit().putString("last_rec_status", "Call audio stream restricted by OS").apply()
-    }
+        val activeRecord = recorder
+        if (activeRecord == null) {
+            prefs.edit().putString("last_rec_status", "Mic stream busy during call").apply()
+            removeForegroundNotification()
+            return
+        }
 
-    private fun stopRecordingInternal() {
-        val prefs = getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
-        try {
-            mediaRecorder?.apply {
-                stop()
-                release()
-            }
-            currentFilePath?.let { path ->
-                val f = File(path)
-                if (f.exists() && f.length() >= 1024L) {
-                    prefs.edit().putString("last_rec_status", "Saved: ${f.name} (${f.length() / 1024} KB)").apply()
+        isRecording = true
+        prefs.edit().putString("last_rec_status", "Auto-recording: ${wavFile.name}").apply()
+
+        recordingThread = thread(start = true, name = "CallPcmRecorder") {
+            var fos: FileOutputStream? = null
+            var totalAudioBytes = 0L
+            try {
+                fos = FileOutputStream(wavFile)
+                // Reserve 44 bytes for WAV header
+                fos.write(ByteArray(44))
+
+                activeRecord.startRecording()
+                val buffer = ByteArray(minBuf)
+
+                while (isRecording) {
+                    unmuteMicIfNeeded()
+                    val readBytes = activeRecord.read(buffer, 0, buffer.size)
+                    if (readBytes > 0) {
+                        fos.write(buffer, 0, readBytes)
+                        totalAudioBytes += readBytes
+                    }
+                }
+            } catch (_: Exception) {
+                // Handled on cleanup
+            } finally {
+                runCatching {
+                    if (activeRecord.recordingState == AudioRecord.RECORDSTATE_RECORDING) {
+                        activeRecord.stop()
+                    }
+                }
+                runCatching { activeRecord.release() }
+                runCatching { fos?.flush() }
+                runCatching { fos?.close() }
+
+                if (totalAudioBytes > 440L && wavFile.exists()) {
+                    writeWavHeader(wavFile, totalAudioBytes, sampleRate, 1, 16)
+                    prefs.edit()
+                        .putString("last_rec_status", "Saved: ${wavFile.name} (${wavFile.length() / 1024} KB)")
+                        .apply()
                 } else {
-                    runCatching { f.delete() }
+                    runCatching { wavFile.delete() }
+                    prefs.edit().putString("last_rec_status", "No voice frames captured").apply()
                 }
             }
-        } catch (_: Exception) {
-            currentFilePath?.let { path -> runCatching { File(path).delete() } }
-        } finally {
-            mediaRecorder = null
-            isRecording = false
-            currentFilePath = null
-            prepareAudioRouteForCallRecording()
-            removeForegroundNotification()
+        }
+    }
+
+    private fun stopPcmRecording() {
+        isRecording = false
+        runCatching {
+            recordingThread?.join(1500L)
+        }
+        recordingThread = null
+        currentWavFile = null
+        unmuteMicIfNeeded()
+        removeForegroundNotification()
+    }
+
+    private fun writeWavHeader(
+        file: File,
+        audioDataLength: Long,
+        sampleRate: Int,
+        channels: Int,
+        bitsPerSample: Int
+    ) {
+        runCatching {
+            val byteRate = sampleRate * channels * bitsPerSample / 8
+            val totalDataLen = audioDataLength + 36L
+            val header = ByteBuffer.allocate(44).order(ByteOrder.LITTLE_ENDIAN).apply {
+                put("RIFF".toByteArray(Charsets.US_ASCII))
+                putInt(totalDataLen.toInt())
+                put("WAVE".toByteArray(Charsets.US_ASCII))
+                put("fmt ".toByteArray(Charsets.US_ASCII))
+                putInt(16)
+                putShort(1.toShort()) // PCM
+                putShort(channels.toShort())
+                putInt(sampleRate)
+                putInt(byteRate)
+                putShort((channels * bitsPerSample / 8).toShort())
+                putShort(bitsPerSample.toShort())
+                put("data".toByteArray(Charsets.US_ASCII))
+                putInt(audioDataLength.toInt())
+            }.array()
+
+            RandomAccessFile(file, "rw").use { raf ->
+                raf.seek(0L)
+                raf.write(header)
+            }
         }
     }
 
@@ -148,8 +219,7 @@ class CallRecordingService : Service() {
     }
 
     override fun onDestroy() {
-        mainHandler.removeCallbacksAndMessages(null)
-        stopRecordingInternal()
+        stopPcmRecording()
         super.onDestroy()
     }
 
