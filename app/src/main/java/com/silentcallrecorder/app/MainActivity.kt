@@ -510,11 +510,17 @@ class MainActivity : AppCompatActivity() {
                         .build()
                 )
                 setDataSource(file.absolutePath)
-                prepare()
-                start()
+                setOnErrorListener { _, _, _ ->
+                    mediaPlayer = null
+                    currentTrackIndex = -1
+                    openInExternalPlayer(file)
+                    true
+                }
                 setOnCompletionListener {
                     playNextTrack()
                 }
+                prepare()
+                start()
             }
             mediaPlayer = player
             currentTrackIndex = index
