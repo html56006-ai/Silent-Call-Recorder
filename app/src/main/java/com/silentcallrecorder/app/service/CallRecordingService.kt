@@ -10,7 +10,9 @@ import android.content.pm.ServiceInfo
 import android.media.AudioManager
 import android.media.MediaRecorder
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import androidx.core.app.NotificationCompat
 import java.io.File
 import java.text.SimpleDateFormat
@@ -22,6 +24,7 @@ class CallRecordingService : Service() {
     private var mediaRecorder: MediaRecorder? = null
     private var currentFilePath: String? = null
     private var isRecording = false
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -34,48 +37,52 @@ class CallRecordingService : Service() {
         when (intent?.action) {
             ACTION_START_RECORDING -> {
                 val directionTag = intent.getStringExtra(EXTRA_CALL_DIRECTION) ?: "CALL"
-                startRecordingInternal(directionTag)
+                startAsForeground("Recording $directionTag audio...")
+                mainHandler.removeCallbacksAndMessages(null)
+                mainHandler.postDelayed({
+                    startRecordingInternal(directionTag)
+                }, 300L)
             }
-            ACTION_STOP_RECORDING -> stopRecordingInternal()
+            ACTION_STOP_RECORDING -> {
+                mainHandler.removeCallbacksAndMessages(null)
+                stopRecordingInternal()
+            }
         }
         return START_STICKY
     }
 
-    private fun ensureMicNotMuted() {
+    private fun ensureMicReady() {
         runCatching {
             val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            if (am != null && am.isMicrophoneMute) {
-                am.isMicrophoneMute = false
+            if (am != null) {
+                if (am.isMicrophoneMute) {
+                    am.isMicrophoneMute = false
+                }
             }
         }
     }
 
     private fun startRecordingInternal(directionTag: String) {
         if (isRecording) return
-        ensureMicNotMuted()
-        startAsForeground("Recording $directionTag audio...")
+        ensureMicReady()
 
         val prefs = getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
         val outDir = File(getExternalFilesDir(null), "Recordings").apply {
             if (!exists()) mkdirs()
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outFile = File(outDir, "${directionTag}_$stamp.mp3")
+        val outFile = File(outDir, "${directionTag}_$stamp.m4a")
         currentFilePath = outFile.absolutePath
 
-        val sources = mutableListOf(
-            MediaRecorder.AudioSource.MIC
-        ).apply {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                add(MediaRecorder.AudioSource.UNPROCESSED)
-            }
-            add(MediaRecorder.AudioSource.CAMCORDER)
-            add(MediaRecorder.AudioSource.DEFAULT)
-        }
+        val sources = listOf(
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.CAMCORDER,
+            MediaRecorder.AudioSource.DEFAULT
+        )
 
         for (source in sources) {
             try {
-                ensureMicNotMuted()
+                ensureMicReady()
                 val recorder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     MediaRecorder(this)
                 } else {
@@ -86,13 +93,15 @@ class CallRecordingService : Service() {
                     setAudioSource(source)
                     setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                     setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioEncodingBitRate(128000)
+                    setAudioSamplingRate(44100)
                     setOutputFile(outFile.absolutePath)
                     prepare()
                     start()
                 }
                 mediaRecorder = recorder
                 isRecording = true
-                prefs.edit().putString("last_rec_status", "Recording with voice capture: ${outFile.name}").apply()
+                prefs.edit().putString("last_rec_status", "Recording: ${outFile.name}").apply()
                 return
             } catch (_: Exception) {
                 runCatching { File(outFile.absolutePath).delete() }
@@ -102,7 +111,7 @@ class CallRecordingService : Service() {
         isRecording = false
         currentFilePath = null
         removeForegroundNotification()
-        prefs.edit().putString("last_rec_status", "Mic capture failed on this call").apply()
+        prefs.edit().putString("last_rec_status", "Could not open mic stream").apply()
     }
 
     private fun stopRecordingInternal() {
@@ -126,7 +135,7 @@ class CallRecordingService : Service() {
             mediaRecorder = null
             isRecording = false
             currentFilePath = null
-            ensureMicNotMuted()
+            ensureMicReady()
             removeForegroundNotification()
         }
     }
@@ -143,6 +152,7 @@ class CallRecordingService : Service() {
     }
 
     override fun onDestroy() {
+        mainHandler.removeCallbacksAndMessages(null)
         stopRecordingInternal()
         super.onDestroy()
     }
