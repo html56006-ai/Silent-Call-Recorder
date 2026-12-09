@@ -49,7 +49,6 @@ class MainActivity : AppCompatActivity() {
     private var sessionUnlocked = false
     private var playlist: List<File> = emptyList()
     private var currentTrackIndex: Int = -1
-    private var nowPlayingLabel: TextView? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -107,7 +106,6 @@ class MainActivity : AppCompatActivity() {
         }
         mediaPlayer = null
         currentTrackIndex = -1
-        nowPlayingLabel?.text = "Player: Stopped (Auto-Next Ready)"
     }
 
     private fun hasAnyLockConfigured(): Boolean {
@@ -137,6 +135,14 @@ class MainActivity : AppCompatActivity() {
         val mic = ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
         val phone = ContextCompat.checkSelfPermission(this, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED
         return mic && phone
+    }
+
+    private fun detectDirectionLabel(fileName: String): String {
+        return when {
+            fileName.startsWith("IN_", ignoreCase = true) -> "Incoming"
+            fileName.startsWith("OUT_", ignoreCase = true) -> "Outgoing"
+            else -> "Call"
+        }
     }
 
     private fun showUnlockScreen() {
@@ -400,78 +406,6 @@ class MainActivity : AppCompatActivity() {
             content.addView(setupCard)
         }
 
-        // Auto-Next Audio Player Bar
-        val playerCard = cardLayout().apply {
-            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
-        }
-        playerCard.addView(sectionTitle("Auto-Next Audio Player"))
-        val statusView = TextView(this).apply {
-            text = if (currentTrackIndex in playlist.indices) {
-                "Playing: ${playlist[currentTrackIndex].name}"
-            } else {
-                "Player: Stopped (Auto-Next Ready)"
-            }
-            textSize = 12f
-            setTextColor(getColor(R.color.text_muted))
-            setPadding(0, dp(4), 0, dp(8))
-        }
-        nowPlayingLabel = statusView
-        playerCard.addView(statusView)
-
-        val ctrlRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-        }
-        val playAllBtn = Button(this).apply {
-            text = "Play All"
-            textSize = 12f
-            setTextColor(getColor(R.color.white))
-            background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                rightMargin = dp(4)
-            }
-            setOnClickListener {
-                if (playlist.isNotEmpty()) {
-                    playTrackAt(0)
-                } else {
-                    Toast.makeText(this@MainActivity, "No audio files to play.", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        val nextBtn = Button(this).apply {
-            text = "Next"
-            textSize = 12f
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow), getColor(R.color.accent_yellow))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(4)
-                rightMargin = dp(4)
-            }
-            setOnClickListener {
-                playNextTrack(autoTriggered = false)
-            }
-        }
-        val stopBtn = Button(this).apply {
-            text = "Stop"
-            textSize = 12f
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                leftMargin = dp(4)
-            }
-            setOnClickListener {
-                stopPlayerCompletely()
-            }
-        }
-        ctrlRow.addView(playAllBtn)
-        ctrlRow.addView(nextBtn)
-        ctrlRow.addView(stopBtn)
-        playerCard.addView(ctrlRow)
-        content.addView(playerCard)
-
-        // Recordings List Card
         val listCard = cardLayout().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
         }
@@ -496,6 +430,7 @@ class MainActivity : AppCompatActivity() {
                 val dateStr = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
                     .format(Date(file.lastModified()))
                 val kb = maxOf(1L, file.length() / 1024L)
+                val callType = detectDirectionLabel(file.name)
 
                 val row = LinearLayout(this).apply {
                     orientation = LinearLayout.HORIZONTAL
@@ -509,7 +444,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 val meta = TextView(this).apply {
-                    text = "${file.name}\n$dateStr • $kb KB"
+                    text = "[$callType] ${file.name}\n$dateStr • $kb KB"
                     textSize = 12f
                     setTextColor(getColor(R.color.text_dark))
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
@@ -578,21 +513,20 @@ class MainActivity : AppCompatActivity() {
                 prepare()
                 start()
                 setOnCompletionListener {
-                    playNextTrack(autoTriggered = true)
+                    playNextTrack()
                 }
             }
             mediaPlayer = player
             currentTrackIndex = index
-            nowPlayingLabel?.text = "Playing (${index + 1}/${playlist.size}): ${file.name}"
+            Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
             mediaPlayer = null
             currentTrackIndex = -1
-            nowPlayingLabel?.text = "Player: Stopped (Auto-Next Ready)"
             openInExternalPlayer(file)
         }
     }
 
-    private fun playNextTrack(autoTriggered: Boolean) {
+    private fun playNextTrack() {
         if (playlist.isEmpty()) {
             stopPlayerCompletely()
             return
@@ -602,9 +536,6 @@ class MainActivity : AppCompatActivity() {
             playTrackAt(nextIdx)
         } else {
             stopPlayerCompletely()
-            if (autoTriggered) {
-                Toast.makeText(this, "Finished all recordings in list.", Toast.LENGTH_SHORT).show()
-            }
         }
     }
 
