@@ -31,25 +31,30 @@ class CallRecordingService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
-            ACTION_START_RECORDING -> startRecordingInternal()
+            ACTION_START_RECORDING -> {
+                val directionTag = intent.getStringExtra(EXTRA_CALL_DIRECTION) ?: "CALL"
+                startRecordingInternal(directionTag)
+            }
             ACTION_STOP_RECORDING -> stopRecordingInternal()
         }
         return START_STICKY
     }
 
-    private fun startRecordingInternal() {
+    private fun startRecordingInternal(directionTag: String) {
         if (isRecording) return
-        startAsForeground("Recording call...")
+        startAsForeground("Recording $directionTag audio...")
 
         val prefs = getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
         val outDir = File(getExternalFilesDir(null), "Recordings").apply {
             if (!exists()) mkdirs()
         }
         val stamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
-        val outFile = File(outDir, "Call_$stamp.m4a")
+        val outFile = File(outDir, "${directionTag}_$stamp.mp3")
         currentFilePath = outFile.absolutePath
 
+        @Suppress("DEPRECATION")
         val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_CALL,
             MediaRecorder.AudioSource.MIC,
             MediaRecorder.AudioSource.DEFAULT
         )
@@ -84,7 +89,7 @@ class CallRecordingService : Service() {
         isRecording = false
         currentFilePath = null
         removeForegroundNotification()
-        prefs.edit().putString("last_rec_status", "Mic muted/blocked during call by OS").apply()
+        prefs.edit().putString("last_rec_status", "Audio source blocked by Android OS").apply()
     }
 
     private fun stopRecordingInternal() {
@@ -171,6 +176,7 @@ class CallRecordingService : Service() {
     companion object {
         const val CHANNEL_ID = "scr_call_channel"
         const val NOTIFICATION_ID = 1001
+        const val EXTRA_CALL_DIRECTION = "extra_call_direction"
         const val ACTION_START_RECORDING = "com.silentcallrecorder.app.START_RECORDING"
         const val ACTION_STOP_RECORDING = "com.silentcallrecorder.app.STOP_RECORDING"
     }
