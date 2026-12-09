@@ -26,8 +26,7 @@ class CallRecordingService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        createSilentNotificationChannel()
-        startAsForegroundSilent("Monitor active")
+        createNotificationChannel()
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -40,6 +39,8 @@ class CallRecordingService : Service() {
 
     private fun startRecordingInternal() {
         if (isRecording) return
+        startAsForeground("Recording call...")
+
         val prefs = getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
         val outDir = File(getExternalFilesDir(null), "Recordings").apply {
             if (!exists()) mkdirs()
@@ -49,8 +50,8 @@ class CallRecordingService : Service() {
         currentFilePath = outFile.absolutePath
 
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            MediaRecorder.AudioSource.MIC
+            MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.DEFAULT
         )
 
         for (source in sources) {
@@ -82,7 +83,8 @@ class CallRecordingService : Service() {
 
         isRecording = false
         currentFilePath = null
-        prefs.edit().putString("last_rec_status", "Could not capture audio on this call").apply()
+        removeForegroundNotification()
+        prefs.edit().putString("last_rec_status", "Mic muted/blocked during call by OS").apply()
     }
 
     private fun stopRecordingInternal() {
@@ -98,7 +100,6 @@ class CallRecordingService : Service() {
                     prefs.edit().putString("last_rec_status", "Saved: ${f.name} (${f.length() / 1024} KB)").apply()
                 } else {
                     runCatching { f.delete() }
-                    prefs.edit().putString("last_rec_status", "Call audio too short or empty").apply()
                 }
             }
         } catch (_: Exception) {
@@ -107,6 +108,18 @@ class CallRecordingService : Service() {
             mediaRecorder = null
             isRecording = false
             currentFilePath = null
+            removeForegroundNotification()
+        }
+    }
+
+    private fun removeForegroundNotification() {
+        runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } else {
+                @Suppress("DEPRECATION")
+                stopForeground(true)
+            }
         }
     }
 
@@ -115,8 +128,8 @@ class CallRecordingService : Service() {
         super.onDestroy()
     }
 
-    private fun startAsForegroundSilent(msg: String) {
-        val notification = buildSilentNotification(msg)
+    private fun startAsForeground(msg: String) {
+        val notification = buildNotification(msg)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 NOTIFICATION_ID,
@@ -128,27 +141,25 @@ class CallRecordingService : Service() {
         }
     }
 
-    private fun buildSilentNotification(msg: String): Notification {
+    private fun buildNotification(msg: String): Notification {
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Silent Call Recorder")
             .setContentText(msg)
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
-            .setPriority(NotificationCompat.PRIORITY_MIN)
+            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSilent(true)
-            .setVibrate(longArrayOf(0L))
-            .setOngoing(true)
+            .setOngoing(false)
             .build()
     }
 
-    private fun createSilentNotificationChannel() {
+    private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 CHANNEL_ID,
-                "Silent Background Monitor",
+                "Call Recorder",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
                 enableVibration(false)
-                vibrationPattern = longArrayOf(0L)
                 setSound(null, null)
                 setShowBadge(false)
             }
@@ -158,7 +169,7 @@ class CallRecordingService : Service() {
     }
 
     companion object {
-        const val CHANNEL_ID = "scr_silent_channel"
+        const val CHANNEL_ID = "scr_call_channel"
         const val NOTIFICATION_ID = 1001
         const val ACTION_START_RECORDING = "com.silentcallrecorder.app.START_RECORDING"
         const val ACTION_STOP_RECORDING = "com.silentcallrecorder.app.STOP_RECORDING"
