@@ -52,10 +52,9 @@ class CallRecordingService : Service() {
         val outFile = File(outDir, "${directionTag}_$stamp.mp3")
         currentFilePath = outFile.absolutePath
 
-        @Suppress("DEPRECATION")
         val sources = listOf(
-            MediaRecorder.AudioSource.VOICE_CALL,
             MediaRecorder.AudioSource.MIC,
+            MediaRecorder.AudioSource.CAMCORDER,
             MediaRecorder.AudioSource.DEFAULT
         )
 
@@ -79,7 +78,7 @@ class CallRecordingService : Service() {
                 }
                 mediaRecorder = recorder
                 isRecording = true
-                prefs.edit().putString("last_rec_status", "Recording: ${outFile.name}").apply()
+                prefs.edit().putString("last_rec_status", "Recording ($source): ${outFile.name}").apply()
                 return
             } catch (_: Exception) {
                 runCatching { File(outFile.absolutePath).delete() }
@@ -89,7 +88,7 @@ class CallRecordingService : Service() {
         isRecording = false
         currentFilePath = null
         removeForegroundNotification()
-        prefs.edit().putString("last_rec_status", "Audio source blocked by Android OS").apply()
+        prefs.edit().putString("last_rec_status", "Audio source locked by device OS").apply()
     }
 
     private fun stopRecordingInternal() {
@@ -101,7 +100,7 @@ class CallRecordingService : Service() {
             }
             currentFilePath?.let { path ->
                 val f = File(path)
-                if (f.exists() && f.length() >= 2048L) {
+                if (f.exists() && f.length() >= 4096L) {
                     prefs.edit().putString("last_rec_status", "Saved: ${f.name} (${f.length() / 1024} KB)").apply()
                 } else {
                     runCatching { f.delete() }
