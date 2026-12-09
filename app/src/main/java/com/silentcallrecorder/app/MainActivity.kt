@@ -1,8 +1,6 @@
 package com.silentcallrecorder.app
 
 import android.Manifest
-import android.accessibilityservice.AccessibilityServiceInfo
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -23,7 +21,6 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
-import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -50,6 +47,9 @@ class MainActivity : AppCompatActivity() {
     private var recordingEnabled = false
     private var mediaPlayer: MediaPlayer? = null
     private var sessionUnlocked = false
+    private var playlist: List<File> = emptyList()
+    private var currentTrackIndex: Int = -1
+    private var nowPlayingLabel: TextView? = null
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -61,7 +61,7 @@ class MainActivity : AppCompatActivity() {
             prefs.edit().putBoolean("recording_enabled", true).apply()
             Toast.makeText(this, "Core permissions allowed.", Toast.LENGTH_SHORT).show()
         } else {
-            Toast.makeText(this, "Allow Microphone & Phone permissions to record.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Allow Microphone & Phone permissions.", Toast.LENGTH_SHORT).show()
         }
         showMainRecordingsScreen()
     }
@@ -96,32 +96,24 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        releasePlayer()
+        stopPlayerCompletely()
         super.onDestroy()
     }
 
-    private fun releasePlayer() {
+    private fun stopPlayerCompletely() {
         runCatching {
             mediaPlayer?.stop()
             mediaPlayer?.release()
         }
         mediaPlayer = null
+        currentTrackIndex = -1
+        nowPlayingLabel?.text = "Player: Stopped (Auto-Next Ready)"
     }
 
     private fun hasAnyLockConfigured(): Boolean {
         val pat = prefs.getString("lock_pattern", null)
         val pin = prefs.getString("lock_pin", null)
         return !pat.isNullOrEmpty() || !pin.isNullOrEmpty()
-    }
-
-    private fun isAccessibilityServiceEnabled(): Boolean {
-        val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
-        val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
-        val expected = ComponentName(this, CallMonitorAccessibilityService::class.java)
-        return enabledServices.any {
-            val svc = it.resolveInfo?.serviceInfo ?: return@any false
-            ComponentName(svc.packageName, svc.name) == expected
-        }
     }
 
     private fun isOverlayAllowed(): Boolean {
@@ -292,10 +284,9 @@ class MainActivity : AppCompatActivity() {
         }
 
         val coreOk = areCorePermissionsGranted()
-        val accOk = isAccessibilityServiceEnabled()
         val overlayOk = isOverlayAllowed()
         val battOk = isBatteryUnrestricted()
-        val allSetupComplete = coreOk && accOk && overlayOk && battOk
+        val allSetupComplete = coreOk && overlayOk && battOk
 
         val topCard = cardLayout()
         val headerRow = LinearLayout(this).apply {
@@ -317,7 +308,7 @@ class MainActivity : AppCompatActivity() {
 
         val badge = TextView(this).apply {
             text = when {
-                !allSetupComplete -> "SETUP REQUIRED (TURN ON ITEMS BELOW)"
+                !allSetupComplete -> "SETUP REQUIRED"
                 recordingEnabled -> "RECORDING: ENABLED"
                 else -> "RECORDING: DISABLED"
             }
@@ -378,27 +369,14 @@ class MainActivity : AppCompatActivity() {
             val setupCard = cardLayout().apply {
                 (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
             }
-            setupCard.addView(sectionTitle("Setup & System Permissions (Turn All ON)"))
-            val setupHint = TextView(this).apply {
-                text = "Tap each OFF item below and turn it ON in device settings so call monitoring can run."
-                textSize = 12f
-                setTextColor(getColor(R.color.text_muted))
-                setPadding(0, dp(4), 0, dp(8))
-            }
-            setupCard.addView(setupHint)
-
+            setupCard.addView(sectionTitle("Setup & Permissions (Turn All ON)"))
             setupCard.addView(
                 permissionRow("1. Mic, Phone & Notification", coreOk) {
                     requestNeededPermissions()
                 }
             )
             setupCard.addView(
-                permissionRow("2. Accessibility Service", accOk) {
-                    runCatching { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-                }
-            )
-            setupCard.addView(
-                permissionRow("3. Display Over Other Apps", overlayOk) {
+                permissionRow("2. Display Over Other Apps", overlayOk) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         runCatching {
                             startActivity(
@@ -409,7 +387,7 @@ class MainActivity : AppCompatActivity() {
                 }
             )
             setupCard.addView(
-                permissionRow("4. Battery Unrestricted", battOk) {
+                permissionRow("3. Battery Unrestricted", battOk) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         runCatching {
                             startActivity(
@@ -422,27 +400,99 @@ class MainActivity : AppCompatActivity() {
             content.addView(setupCard)
         }
 
+        // Auto-Next Audio Player Bar
+        val playerCard = cardLayout().apply {
+            (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
+        }
+        playerCard.addView(sectionTitle("Auto-Next Audio Player"))
+        val statusView = TextView(this).apply {
+            text = if (currentTrackIndex in playlist.indices) {
+                "Playing: ${playlist[currentTrackIndex].name}"
+            } else {
+                "Player: Stopped (Auto-Next Ready)"
+            }
+            textSize = 12f
+            setTextColor(getColor(R.color.text_muted))
+            setPadding(0, dp(4), 0, dp(8))
+        }
+        nowPlayingLabel = statusView
+        playerCard.addView(statusView)
+
+        val ctrlRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        val playAllBtn = Button(this).apply {
+            text = "Play All"
+            textSize = 12f
+            setTextColor(getColor(R.color.white))
+            background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                rightMargin = dp(4)
+            }
+            setOnClickListener {
+                if (playlist.isNotEmpty()) {
+                    playTrackAt(0)
+                } else {
+                    Toast.makeText(this@MainActivity, "No audio files to play.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        val nextBtn = Button(this).apply {
+            text = "Next"
+            textSize = 12f
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow), getColor(R.color.accent_yellow))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(4)
+                rightMargin = dp(4)
+            }
+            setOnClickListener {
+                playNextTrack(autoTriggered = false)
+            }
+        }
+        val stopBtn = Button(this).apply {
+            text = "Stop"
+            textSize = 12f
+            setTextColor(getColor(R.color.text_dark))
+            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                leftMargin = dp(4)
+            }
+            setOnClickListener {
+                stopPlayerCompletely()
+            }
+        }
+        ctrlRow.addView(playAllBtn)
+        ctrlRow.addView(nextBtn)
+        ctrlRow.addView(stopBtn)
+        playerCard.addView(ctrlRow)
+        content.addView(playerCard)
+
+        // Recordings List Card
         val listCard = cardLayout().apply {
             (layoutParams as LinearLayout.LayoutParams).topMargin = dp(14)
         }
         listCard.addView(sectionTitle("Saved Recordings"))
 
         val recordingsDir = File(getExternalFilesDir(null), "Recordings")
-        val files = recordingsDir.listFiles()
+        playlist = recordingsDir.listFiles()
             ?.filter { it.isFile && it.length() > 0L }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
 
-        if (files.isEmpty()) {
+        if (playlist.isEmpty()) {
             val emptyMsg = TextView(this).apply {
-                text = "No recordings saved yet. Turn ON permissions above, enable recording, and test a call."
+                text = "No recordings yet. Enable recording above and place a call."
                 textSize = 13f
                 setTextColor(getColor(R.color.text_muted))
                 setPadding(0, dp(8), 0, dp(4))
             }
             listCard.addView(emptyMsg)
         } else {
-            files.forEach { file ->
+            playlist.forEachIndexed { index, file ->
                 val dateStr = SimpleDateFormat("dd MMM, HH:mm", Locale.getDefault())
                     .format(Date(file.lastModified()))
                 val kb = maxOf(1L, file.length() / 1024L)
@@ -472,7 +522,7 @@ class MainActivity : AppCompatActivity() {
                     background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
                     setPadding(dp(12), dp(6), dp(12), dp(6))
                     setOnClickListener {
-                        playAudioFile(file)
+                        playTrackAt(index)
                     }
                 }
 
@@ -488,7 +538,7 @@ class MainActivity : AppCompatActivity() {
                         ViewGroup.LayoutParams.WRAP_CONTENT
                     ).apply { leftMargin = dp(6) }
                     setOnClickListener { anchor ->
-                        showRecordingMenu(anchor, file)
+                        showRecordingMenu(anchor, file, index)
                     }
                 }
 
@@ -504,14 +554,68 @@ class MainActivity : AppCompatActivity() {
         rootContainer.addView(scroll)
     }
 
-    private fun showRecordingMenu(anchor: View, file: File) {
+    private fun playTrackAt(index: Int) {
+        if (index !in playlist.indices) {
+            stopPlayerCompletely()
+            return
+        }
+        val file = playlist[index]
+        runCatching {
+            mediaPlayer?.stop()
+            mediaPlayer?.release()
+        }
+        mediaPlayer = null
+
+        try {
+            val player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(file.absolutePath)
+                prepare()
+                start()
+                setOnCompletionListener {
+                    playNextTrack(autoTriggered = true)
+                }
+            }
+            mediaPlayer = player
+            currentTrackIndex = index
+            nowPlayingLabel?.text = "Playing (${index + 1}/${playlist.size}): ${file.name}"
+        } catch (_: Exception) {
+            mediaPlayer = null
+            currentTrackIndex = -1
+            nowPlayingLabel?.text = "Player: Stopped (Auto-Next Ready)"
+            openInExternalPlayer(file)
+        }
+    }
+
+    private fun playNextTrack(autoTriggered: Boolean) {
+        if (playlist.isEmpty()) {
+            stopPlayerCompletely()
+            return
+        }
+        val nextIdx = if (currentTrackIndex >= 0) currentTrackIndex + 1 else 0
+        if (nextIdx in playlist.indices) {
+            playTrackAt(nextIdx)
+        } else {
+            stopPlayerCompletely()
+            if (autoTriggered) {
+                Toast.makeText(this, "Finished all recordings in list.", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
+    private fun showRecordingMenu(anchor: View, file: File, index: Int) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Play Audio")
         popup.menu.add(0, 2, 1, "Share Recording")
         popup.menu.add(0, 3, 2, "Delete Recording")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                1 -> playAudioFile(file)
+                1 -> playTrackAt(index)
                 2 -> shareAudioFile(file)
                 3 -> deleteAudioFile(file)
             }
@@ -521,7 +625,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun deleteAudioFile(file: File) {
-        releasePlayer()
+        stopPlayerCompletely()
         val deleted = runCatching { file.delete() }.getOrDefault(false)
         if (deleted) {
             Toast.makeText(this, "Deleted ${file.name}", Toast.LENGTH_SHORT).show()
@@ -554,7 +658,7 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(Intent.createChooser(viewIntent, "Play with Audio App"))
         } catch (_: Exception) {
-            Toast.makeText(this, "No compatible audio player found for this file.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Cannot play this file on device.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -724,33 +828,6 @@ class MainActivity : AppCompatActivity() {
 
         scroll.addView(content)
         rootContainer.addView(scroll)
-    }
-
-    private fun playAudioFile(file: File) {
-        releasePlayer()
-        if (!file.exists() || file.length() <= 0L) {
-            Toast.makeText(this, "Recording file is empty.", Toast.LENGTH_SHORT).show()
-            return
-        }
-        try {
-            val player = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                        .build()
-                )
-                setDataSource(file.absolutePath)
-                prepare()
-                start()
-                setOnCompletionListener { releasePlayer() }
-            }
-            mediaPlayer = player
-            Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
-        } catch (_: Exception) {
-            releasePlayer()
-            openInExternalPlayer(file)
-        }
     }
 
     private fun requestNeededPermissions() {
