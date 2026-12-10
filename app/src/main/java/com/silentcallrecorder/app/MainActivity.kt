@@ -2,6 +2,7 @@ package com.silentcallrecorder.app
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -37,6 +38,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -651,13 +653,15 @@ class MainActivity : AppCompatActivity() {
     private fun showRecordingMenu(anchor: View, file: File, index: Int) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Play Audio")
-        popup.menu.add(0, 2, 1, "Open / Play External")
-        popup.menu.add(0, 3, 2, "Delete Recording")
+        popup.menu.add(0, 2, 1, "Share Recording")
+        popup.menu.add(0, 3, 2, "Open with Player")
+        popup.menu.add(0, 4, 3, "Delete Recording")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> playTrackAt(index)
-                2 -> openInExternalPlayer(file)
-                3 -> deleteAudioFile(file)
+                2 -> shareAudioFile(file)
+                3 -> openInExternalPlayer(file)
+                4 -> deleteAudioFile(file)
             }
             true
         }
@@ -675,15 +679,30 @@ class MainActivity : AppCompatActivity() {
         showMainRecordingsScreen()
     }
 
+    private fun shareAudioFile(file: File) {
+        runCatching {
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                type = "audio/*"
+                putExtra(Intent.EXTRA_STREAM, uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(shareIntent, "Share Recording"))
+        }.onFailure {
+            Toast.makeText(this, "Unable to share this file.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun openInExternalPlayer(file: File) {
         runCatching {
+            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(Uri.fromFile(file), "audio/*")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                setDataAndType(uri, "audio/*")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            startActivity(viewIntent)
+            startActivity(Intent.createChooser(viewIntent, "Play with Audio App"))
         }.onFailure {
-            Toast.makeText(this, "Cannot open file externally.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Cannot play this file on device.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -878,7 +897,17 @@ class MainActivity : AppCompatActivity() {
 
     private fun stopRecordingServiceSafe() {
         runCatching {
+            val stopIntent = Intent(this, CallRecordingService::class.java).apply {
+                action = CallRecordingService.ACTION_STOP_RECORDING
+            }
+            startService(stopIntent)
+        }
+        runCatching {
             stopService(Intent(this, CallRecordingService::class.java))
+        }
+        runCatching {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            manager?.cancel(CallRecordingService.NOTIFICATION_ID)
         }
     }
 
