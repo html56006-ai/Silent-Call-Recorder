@@ -33,7 +33,7 @@ class CallRecordingService : Service() {
                     val created = captureHelper.startRecording(direction)
                     isRecordingActive = created != null
                     if (!isRecordingActive) {
-                        clearForeground()
+                        clearForegroundAndNotification()
                         stopSelf()
                     }
                 }
@@ -43,14 +43,14 @@ class CallRecordingService : Service() {
                     captureHelper.stopRecording()
                     isRecordingActive = false
                 }
-                clearForeground()
+                clearForegroundAndNotification()
                 stopSelf()
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun clearForeground() {
+    private fun clearForegroundAndNotification() {
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)
@@ -59,6 +59,10 @@ class CallRecordingService : Service() {
                 stopForeground(true)
             }
         }
+        runCatching {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            manager?.cancel(NOTIFICATION_ID)
+        }
     }
 
     override fun onDestroy() {
@@ -66,7 +70,7 @@ class CallRecordingService : Service() {
             captureHelper.stopRecording()
             isRecordingActive = false
         }
-        clearForeground()
+        clearForegroundAndNotification()
         super.onDestroy()
     }
 
@@ -91,6 +95,7 @@ class CallRecordingService : Service() {
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setSilent(true)
             .setOngoing(false)
+            .setAutoCancel(true)
             .build()
     }
 
