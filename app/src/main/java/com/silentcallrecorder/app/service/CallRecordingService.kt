@@ -46,6 +46,10 @@ class CallRecordingService : Service() {
                 clearForegroundAndNotification()
                 stopSelf()
             }
+            else -> {
+                clearForegroundAndNotification()
+                stopSelf()
+            }
         }
         return START_NOT_STICKY
     }
@@ -63,6 +67,16 @@ class CallRecordingService : Service() {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             manager?.cancel(NOTIFICATION_ID)
         }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        if (isRecordingActive) {
+            captureHelper.stopRecording()
+            isRecordingActive = false
+        }
+        clearForegroundAndNotification()
+        stopSelf()
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
