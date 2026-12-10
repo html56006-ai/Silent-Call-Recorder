@@ -34,6 +34,7 @@ class CallRecordingService : Service() {
                     isRecordingActive = created != null
                     if (!isRecordingActive) {
                         clearForeground()
+                        stopSelf()
                     }
                 }
             }
@@ -43,9 +44,10 @@ class CallRecordingService : Service() {
                     isRecordingActive = false
                 }
                 clearForeground()
+                stopSelf()
             }
         }
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     private fun clearForeground() {
