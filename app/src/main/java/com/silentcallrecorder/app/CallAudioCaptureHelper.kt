@@ -64,12 +64,11 @@ class CallAudioCaptureHelper(private val context: Context) {
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
                 setAudioChannels(1)
-                setAudioSamplingRate(44100)
-                setAudioEncodingBitRate(128000)
+                setAudioSamplingRate(16000)
+                setAudioEncodingBitRate(32000)
                 setOutputFile(outFile.absolutePath)
                 prepare()
                 start()
-                runCatching { maxAmplitude }
             }
 
             recorder = mr
@@ -96,7 +95,6 @@ class CallAudioCaptureHelper(private val context: Context) {
 
         try {
             recorder?.apply {
-                runCatching { maxAmplitude }
                 stop()
                 release()
             }
