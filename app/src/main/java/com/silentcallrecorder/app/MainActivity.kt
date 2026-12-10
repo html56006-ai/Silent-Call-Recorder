@@ -1,6 +1,7 @@
-package com.silentcallrecorder.app
+package com.silentcallrecorder.app.ui
 
 import android.Manifest
+import android.accessibilityservice.AccessibilityServiceInfo
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -24,6 +25,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
+import android.view.accessibility.AccessibilityManager
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -35,6 +37,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
+import com.silentcallrecorder.app.CallRecordingService
+import com.silentcallrecorder.app.R
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -197,6 +201,17 @@ class MainActivity : AppCompatActivity() {
         return mic && phone
     }
 
+    private fun isAccessibilityConnectorEnabled(): Boolean {
+        return runCatching {
+            val am = getSystemService(Context.ACCESSIBILITY_SERVICE) as? AccessibilityManager ?: return false
+            val enabledServices = am.getEnabledAccessibilityServiceList(AccessibilityServiceInfo.FEEDBACK_ALL_MASK)
+            enabledServices.any { info ->
+                info.resolveInfo?.serviceInfo?.packageName == packageName &&
+                    info.resolveInfo?.serviceInfo?.name?.contains("CallMonitorAccessibilityService") == true
+            }
+        }.getOrDefault(false)
+    }
+
     private fun detectDirectionLabel(fileName: String): String {
         return when {
             fileName.startsWith("IN_", ignoreCase = true) -> "Incoming"
@@ -353,7 +368,8 @@ class MainActivity : AppCompatActivity() {
         val coreOk = areCorePermissionsGranted()
         val overlayOk = isOverlayAllowed()
         val battOk = isBatteryUnrestricted()
-        val allSetupComplete = coreOk && overlayOk && battOk
+        val accOk = isAccessibilityConnectorEnabled()
+        val allSetupComplete = coreOk && overlayOk && battOk && accOk
 
         val topCard = cardLayout()
         val headerRow = LinearLayout(this).apply {
@@ -478,6 +494,13 @@ class MainActivity : AppCompatActivity() {
                                 Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
                             )
                         }
+                    }
+                }
+            )
+            setupCard.addView(
+                permissionRow("4. Call Connector (Accessibility)", accOk) {
+                    runCatching {
+                        startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
                     }
                 }
             )
