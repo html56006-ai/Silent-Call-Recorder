@@ -524,7 +524,7 @@ class MainActivity : AppCompatActivity() {
 
         val recordingsDir = File(getExternalFilesDir(null), "Recordings")
         playlist = recordingsDir.listFiles()
-            ?.filter { it.isFile && it.length() > 0L }
+            ?.filter { it.isFile && it.length() >= 2048L }
             ?.sortedByDescending { it.lastModified() }
             ?: emptyList()
 
@@ -622,7 +622,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 setOnErrorListener { _, _, _ ->
                     stopPlayerCompletely()
-                    openInExternalPlayer(file)
+                    Toast.makeText(this@MainActivity, "Recording has no playable audio track.", Toast.LENGTH_SHORT).show()
                     true
                 }
                 prepare()
@@ -633,7 +633,7 @@ class MainActivity : AppCompatActivity() {
             Toast.makeText(this, "Playing ${file.name}", Toast.LENGTH_SHORT).show()
         } catch (_: Exception) {
             stopPlayerCompletely()
-            openInExternalPlayer(file)
+            Toast.makeText(this, "Recording has no playable audio track.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -683,7 +683,7 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "audio/*"
+                type = "audio/mp4"
                 putExtra(Intent.EXTRA_STREAM, uri)
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
@@ -697,7 +697,7 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "audio/*")
+                setDataAndType(uri, "audio/mp4")
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             startActivity(Intent.createChooser(viewIntent, "Play with Audio App"))
