@@ -1,4 +1,4 @@
-package com.silentcallrecorder.app.ui
+package com.silentcallrecorder.app
 
 import android.Manifest
 import android.accessibilityservice.AccessibilityServiceInfo
@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Canvas
+import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.PointF
 import android.graphics.Typeface
@@ -36,9 +37,6 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
-import com.silentcallrecorder.app.CallRecordingService
-import com.silentcallrecorder.app.R
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -49,6 +47,16 @@ class MainActivity : AppCompatActivity() {
     private val prefs by lazy {
         getSharedPreferences("scr_prefs", Context.MODE_PRIVATE)
     }
+
+    private val bgColor = Color.parseColor("#EAF4FC")
+    private val surfaceColor = Color.parseColor("#FFFFFF")
+    private val cardAltColor = Color.parseColor("#F3F9FE")
+    private val borderColor = Color.parseColor("#B8D8F2")
+    private val primaryDarkColor = Color.parseColor("#1565C0")
+    private val accentYellowColor = Color.parseColor("#FBC02D")
+    private val accentYellowSoftColor = Color.parseColor("#FFF8E1")
+    private val textDarkColor = Color.parseColor("#111827")
+    private val textMutedColor = Color.parseColor("#4B5563")
 
     private lateinit var rootContainer: LinearLayout
     private var recordingEnabled = false
@@ -76,11 +84,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        recordingEnabled = prefs.getBoolean("recording_enabled", false)
+        recordingEnabled = runCatching { prefs.getBoolean("recording_enabled", false) }.getOrDefault(false)
 
         rootContainer = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(getColor(R.color.sky_bg))
+            setBackgroundColor(bgColor)
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
@@ -245,13 +253,13 @@ class MainActivity : AppCompatActivity() {
             text = "App Locked"
             textSize = 23f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(getColor(R.color.text_dark))
+            setTextColor(textDarkColor)
         }
 
         val subtitle = TextView(this).apply {
             text = "Unlock to view recordings list"
             textSize = 13f
-            setTextColor(getColor(R.color.text_muted))
+            setTextColor(textMutedColor)
             setPadding(0, dp(6), 0, dp(16))
         }
 
@@ -259,7 +267,7 @@ class MainActivity : AppCompatActivity() {
             text = ""
             textSize = 13f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(getColor(R.color.accent_yellow))
+            setTextColor(accentYellowColor)
             setPadding(0, dp(8), 0, dp(8))
         }
 
@@ -270,7 +278,7 @@ class MainActivity : AppCompatActivity() {
         if (!savedPattern.isNullOrEmpty()) {
             val patCard = cardLayout()
             patCard.addView(sectionTitle("Draw Pattern"))
-            val patternView = SkyPatternView(this) { drawn ->
+            val patternView = SkyPatternView(this, primaryDarkColor, accentYellowColor) { drawn ->
                 if (drawn == savedPattern) {
                     sessionUnlocked = true
                     showMainRecordingsScreen()
@@ -296,8 +304,8 @@ class MainActivity : AppCompatActivity() {
             val pinInput = EditText(this).apply {
                 hint = "Enter PIN"
                 inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-                setTextColor(getColor(R.color.text_dark))
-                setHintTextColor(getColor(R.color.text_muted))
+                setTextColor(textDarkColor)
+                setHintTextColor(textMutedColor)
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -305,8 +313,8 @@ class MainActivity : AppCompatActivity() {
             }
             val unlockPinBtn = Button(this).apply {
                 text = "Unlock"
-                setTextColor(getColor(R.color.white))
-                background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+                setTextColor(Color.WHITE)
+                background = pillDrawable(primaryDarkColor, primaryDarkColor)
                 setPadding(dp(16), dp(10), dp(16), dp(10))
                 layoutParams = LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -330,8 +338,8 @@ class MainActivity : AppCompatActivity() {
 
         val forgotBtn = Button(this).apply {
             text = "Forgot Pattern / PIN? Reset"
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setTextColor(textDarkColor)
+            background = pillDrawable(accentYellowSoftColor, accentYellowColor)
             setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -386,7 +394,7 @@ class MainActivity : AppCompatActivity() {
             text = "Call Recordings"
             textSize = 22f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(getColor(R.color.text_dark))
+            setTextColor(textDarkColor)
         }
 
         val badge = TextView(this).apply {
@@ -397,8 +405,8 @@ class MainActivity : AppCompatActivity() {
             }
             textSize = 11f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow), getColor(R.color.accent_yellow))
+            setTextColor(textDarkColor)
+            background = pillDrawable(accentYellowColor, accentYellowColor)
             setPadding(dp(10), dp(4), dp(10), dp(4))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -412,8 +420,8 @@ class MainActivity : AppCompatActivity() {
         val securityBtn = Button(this).apply {
             text = "Security & Lock"
             textSize = 12f
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setTextColor(textDarkColor)
+            background = pillDrawable(accentYellowSoftColor, accentYellowColor)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             setOnClickListener {
                 showSecurityPage()
@@ -427,8 +435,8 @@ class MainActivity : AppCompatActivity() {
         val enableDisableBtn = Button(this).apply {
             text = if (recordingEnabled) "Disable Recording" else "Enable Recording"
             textSize = 14f
-            setTextColor(getColor(R.color.white))
-            background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+            setTextColor(Color.WHITE)
+            background = pillDrawable(primaryDarkColor, primaryDarkColor)
             setPadding(dp(16), dp(12), dp(16), dp(12))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -450,8 +458,8 @@ class MainActivity : AppCompatActivity() {
         val voiceTestBtn = Button(this).apply {
             text = "Test Voice Rec (5s)"
             textSize = 12f
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setTextColor(textDarkColor)
+            background = pillDrawable(accentYellowSoftColor, accentYellowColor)
             setPadding(dp(14), dp(9), dp(14), dp(9))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -522,7 +530,7 @@ class MainActivity : AppCompatActivity() {
             val emptyMsg = TextView(this).apply {
                 text = "No recordings yet. Enable recording above or tap Test Voice Rec (5s)."
                 textSize = 13f
-                setTextColor(getColor(R.color.text_muted))
+                setTextColor(textMutedColor)
                 setPadding(0, dp(8), 0, dp(4))
             }
             listCard.addView(emptyMsg)
@@ -537,7 +545,7 @@ class MainActivity : AppCompatActivity() {
                     orientation = LinearLayout.HORIZONTAL
                     gravity = Gravity.CENTER_VERTICAL
                     setPadding(dp(12), dp(10), dp(12), dp(10))
-                    background = pillDrawable(getColor(R.color.sky_card_alt), getColor(R.color.border_sky))
+                    background = pillDrawable(cardAltColor, borderColor)
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.MATCH_PARENT,
                         ViewGroup.LayoutParams.WRAP_CONTENT
@@ -547,15 +555,15 @@ class MainActivity : AppCompatActivity() {
                 val meta = TextView(this).apply {
                     text = "[$callType] ${file.name}\n$dateStr • $kb KB"
                     textSize = 12f
-                    setTextColor(getColor(R.color.text_dark))
+                    setTextColor(textDarkColor)
                     layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                 }
 
                 val playBtn = Button(this).apply {
                     text = "PLAY"
                     textSize = 12f
-                    setTextColor(getColor(R.color.white))
-                    background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+                    setTextColor(Color.WHITE)
+                    background = pillDrawable(primaryDarkColor, primaryDarkColor)
                     setPadding(dp(12), dp(6), dp(12), dp(6))
                     setOnClickListener {
                         playTrackAt(index)
@@ -566,8 +574,8 @@ class MainActivity : AppCompatActivity() {
                     text = "⋮"
                     textSize = 16f
                     setTypeface(typeface, Typeface.BOLD)
-                    setTextColor(getColor(R.color.text_dark))
-                    background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+                    setTextColor(textDarkColor)
+                    background = pillDrawable(accentYellowSoftColor, accentYellowColor)
                     setPadding(dp(10), dp(4), dp(10), dp(4))
                     layoutParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -643,12 +651,12 @@ class MainActivity : AppCompatActivity() {
     private fun showRecordingMenu(anchor: View, file: File, index: Int) {
         val popup = PopupMenu(this, anchor)
         popup.menu.add(0, 1, 0, "Play Audio")
-        popup.menu.add(0, 2, 1, "Share Recording")
+        popup.menu.add(0, 2, 1, "Open / Play External")
         popup.menu.add(0, 3, 2, "Delete Recording")
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
                 1 -> playTrackAt(index)
-                2 -> shareAudioFile(file)
+                2 -> openInExternalPlayer(file)
                 3 -> deleteAudioFile(file)
             }
             true
@@ -667,30 +675,15 @@ class MainActivity : AppCompatActivity() {
         showMainRecordingsScreen()
     }
 
-    private fun shareAudioFile(file: File) {
-        try {
-            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "audio/*"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            startActivity(Intent.createChooser(shareIntent, "Share Recording"))
-        } catch (_: Exception) {
-            Toast.makeText(this, "Unable to share this file.", Toast.LENGTH_SHORT).show()
-        }
-    }
-
     private fun openInExternalPlayer(file: File) {
-        try {
-            val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
+        runCatching {
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "audio/*")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                setDataAndType(Uri.fromFile(file), "audio/*")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
-            startActivity(Intent.createChooser(viewIntent, "Play with Audio App"))
-        } catch (_: Exception) {
-            Toast.makeText(this, "Cannot play this file on device.", Toast.LENGTH_SHORT).show()
+            startActivity(viewIntent)
+        }.onFailure {
+            Toast.makeText(this, "Cannot open file externally.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -699,7 +692,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(10), dp(8), dp(10), dp(8))
-            background = pillDrawable(getColor(R.color.sky_card_alt), getColor(R.color.border_sky))
+            background = pillDrawable(cardAltColor, borderColor)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -708,17 +701,17 @@ class MainActivity : AppCompatActivity() {
             val title = TextView(this@MainActivity).apply {
                 text = label
                 textSize = 12f
-                setTextColor(getColor(R.color.text_dark))
+                setTextColor(textDarkColor)
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
             }
 
             val actionBtn = Button(this@MainActivity).apply {
                 text = if (isOn) "ON" else "TURN ON"
                 textSize = 11f
-                setTextColor(getColor(R.color.text_dark))
+                setTextColor(textDarkColor)
                 background = pillDrawable(
-                    if (isOn) getColor(R.color.border_sky) else getColor(R.color.accent_yellow),
-                    getColor(R.color.accent_yellow)
+                    if (isOn) borderColor else accentYellowColor,
+                    accentYellowColor
                 )
                 setPadding(dp(10), dp(4), dp(10), dp(4))
                 isEnabled = !isOn
@@ -748,13 +741,13 @@ class MainActivity : AppCompatActivity() {
         val desc = TextView(this).apply {
             text = "Optional lock. When set, lock screen appears first on next app open."
             textSize = 13f
-            setTextColor(getColor(R.color.text_muted))
+            setTextColor(textMutedColor)
             setPadding(0, dp(6), 0, dp(10))
         }
         val backBtn = Button(this).apply {
             text = "Back to Recordings"
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.sky_card_alt), getColor(R.color.sky_primary_dark))
+            setTextColor(textDarkColor)
+            background = pillDrawable(cardAltColor, primaryDarkColor)
             setPadding(dp(14), dp(10), dp(14), dp(10))
             setOnClickListener {
                 showMainRecordingsScreen()
@@ -774,7 +767,7 @@ class MainActivity : AppCompatActivity() {
         }
         patCard.addView(sectionTitle(patTitle))
 
-        val patView = SkyPatternView(this) { drawn ->
+        val patView = SkyPatternView(this, primaryDarkColor, accentYellowColor) { drawn ->
             if (drawn.length >= 4) {
                 prefs.edit().putString("lock_pattern", drawn).apply()
                 Toast.makeText(this, "Pattern saved.", Toast.LENGTH_SHORT).show()
@@ -804,8 +797,8 @@ class MainActivity : AppCompatActivity() {
         val pinField = EditText(this).apply {
             hint = "Enter 4+ digits (e.g. 1234)"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
-            setTextColor(getColor(R.color.text_dark))
-            setHintTextColor(getColor(R.color.text_muted))
+            setTextColor(textDarkColor)
+            setHintTextColor(textMutedColor)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -814,8 +807,8 @@ class MainActivity : AppCompatActivity() {
 
         val savePinBtn = Button(this).apply {
             text = "Save PIN"
-            setTextColor(getColor(R.color.white))
-            background = pillDrawable(getColor(R.color.sky_primary_dark), getColor(R.color.sky_primary_dark))
+            setTextColor(Color.WHITE)
+            background = pillDrawable(primaryDarkColor, primaryDarkColor)
             setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -842,8 +835,8 @@ class MainActivity : AppCompatActivity() {
         recoverCard.addView(sectionTitle("Forgot Pattern / PIN? Reset"))
         val clearAllBtn = Button(this).apply {
             text = "Clear Existing Lock"
-            setTextColor(getColor(R.color.text_dark))
-            background = pillDrawable(getColor(R.color.accent_yellow_soft), getColor(R.color.accent_yellow))
+            setTextColor(textDarkColor)
+            background = pillDrawable(accentYellowSoftColor, accentYellowColor)
             setPadding(dp(16), dp(10), dp(16), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
@@ -893,7 +886,7 @@ class MainActivity : AppCompatActivity() {
         return LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(16), dp(16), dp(16))
-            background = pillDrawable(getColor(R.color.sky_surface), getColor(R.color.border_sky))
+            background = pillDrawable(surfaceColor, borderColor)
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -906,7 +899,7 @@ class MainActivity : AppCompatActivity() {
             text = label
             textSize = 16f
             setTypeface(typeface, Typeface.BOLD)
-            setTextColor(getColor(R.color.text_dark))
+            setTextColor(textDarkColor)
         }
     }
 
@@ -924,6 +917,8 @@ class MainActivity : AppCompatActivity() {
 
 class SkyPatternView(
     context: Context,
+    idleColor: Int,
+    activeColor: Int,
     private val onPatternCompleted: (String) -> Unit
 ) : View(context) {
 
@@ -933,17 +928,17 @@ class SkyPatternView(
     private var isDrawing = false
 
     private val dotIdlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = context.getColor(R.color.sky_primary_dark)
+        color = idleColor
         style = Paint.Style.FILL
     }
 
     private val dotActivePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = context.getColor(R.color.accent_yellow)
+        color = activeColor
         style = Paint.Style.FILL
     }
 
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = context.getColor(R.color.accent_yellow)
+        color = activeColor
         strokeWidth = 10f
         strokeCap = Paint.Cap.ROUND
     }
