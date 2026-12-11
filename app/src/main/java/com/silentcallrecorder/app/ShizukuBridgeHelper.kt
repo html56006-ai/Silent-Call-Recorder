@@ -1,6 +1,7 @@
 package com.silentcallrecorder.app
 
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.IBinder
 
@@ -24,25 +25,36 @@ object ShizukuBridgeHelper {
         }.getOrDefault(false)
     }
 
-    fun isBinderAlive(): Boolean {
+    fun isShizukuServiceRunning(context: Context): Boolean {
+        if (!isShizukuInstalled(context)) return false
+        if (runCatching { shizukuBinder?.pingBinder() == true }.getOrDefault(false)) {
+            return true
+        }
         return runCatching {
-            shizukuBinder?.pingBinder() == true
+            val providerUri = android.net.Uri.parse("content://$SHIZUKU_PACKAGE.shizuku")
+            val cursor = context.contentResolver.query(providerUri, null, null, null, null)
+            cursor?.close()
+            cursor != null
         }.getOrDefault(false)
     }
 
     fun hasShizukuPermission(context: Context): Boolean {
-        if (!isBinderAlive()) return false
+        if (!isShizukuInstalled(context)) return false
         return runCatching {
             context.checkSelfPermission(PERMISSION_API_V23) == PackageManager.PERMISSION_GRANTED
         }.getOrDefault(false)
     }
 
+    fun getLaunchIntent(context: Context): Intent? {
+        return context.packageManager.getLaunchIntentForPackage(SHIZUKU_PACKAGE)
+    }
+
     fun getStatusSummary(context: Context): String {
         return when {
-            !isShizukuInstalled(context) -> "Shizuku: Not Installed (Fallback Active)"
-            !isBinderAlive() -> "Shizuku: Service Stopped"
-            !hasShizukuPermission(context) -> "Shizuku: Permission Needed"
-            else -> "Shizuku: Connected & Ready"
+            !isShizukuInstalled(context) -> "Shizuku: Not Installed (Tap to Setup)"
+            !isShizukuServiceRunning(context) -> "Shizuku: Installed - Service Stopped (Tap to Open)"
+            !hasShizukuPermission(context) -> "Shizuku: Running - Grant Permission"
+            else -> "Shizuku: Connected & Active"
         }
     }
 }
