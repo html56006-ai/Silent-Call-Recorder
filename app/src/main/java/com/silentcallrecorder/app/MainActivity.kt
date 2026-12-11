@@ -182,6 +182,16 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun handleShizukuButtonClick() {
+        val status = ShizukuBridgeHelper.getStatusSummary(this)
+        Toast.makeText(this, status, Toast.LENGTH_SHORT).show()
+        if (!ShizukuBridgeHelper.isShizukuInstalled(this)) {
+            runCatching {
+                startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")))
+            }
+        }
+    }
+
     private fun hasAnyLockConfigured(): Boolean {
         val pat = prefs.getString("lock_pattern", null)
         val pin = prefs.getString("lock_pin", null)
@@ -472,6 +482,22 @@ class MainActivity : AppCompatActivity() {
             }
         }
         topCard.addView(voiceTestBtn)
+
+        val shizukuBtn = Button(this).apply {
+            text = ShizukuBridgeHelper.getStatusSummary(this@MainActivity)
+            textSize = 12f
+            setTextColor(textDarkColor)
+            background = pillDrawable(cardAltColor, primaryDarkColor)
+            setPadding(dp(14), dp(9), dp(14), dp(9))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(8) }
+            setOnClickListener {
+                handleShizukuButtonClick()
+            }
+        }
+        topCard.addView(shizukuBtn)
 
         content.addView(topCard)
 
