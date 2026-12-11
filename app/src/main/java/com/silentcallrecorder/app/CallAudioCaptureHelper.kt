@@ -15,10 +15,12 @@ class CallAudioCaptureHelper(private val context: Context) {
     private var currentFile: File? = null
     private var isStarted = false
 
+    @Synchronized
     fun startRecording(direction: String): File? {
-        if (isStarted) {
+        if (isStarted && recorder != null) {
             return currentFile
         }
+        stopRecording()
 
         val dir = File(context.getExternalFilesDir(null), "Recordings").apply {
             if (!exists()) mkdirs()
@@ -34,8 +36,8 @@ class CallAudioCaptureHelper(private val context: Context) {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(128000)
-                setAudioSamplingRate(44100)
+                setAudioEncodingBitRate(64000)
+                setAudioSamplingRate(32000)
                 setOutputFile(targetFile.absolutePath)
                 prepare()
                 start()
@@ -55,12 +57,14 @@ class CallAudioCaptureHelper(private val context: Context) {
             if (targetFile.exists()) {
                 runCatching { targetFile.delete() }
             }
+            recorder = null
             currentFile = null
             isStarted = false
             null
         }
     }
 
+    @Synchronized
     fun stopRecording(): File? {
         val file = currentFile
         val rec = recorder
@@ -89,12 +93,13 @@ class CallAudioCaptureHelper(private val context: Context) {
         return file
     }
 
-    private fun isFilePlayable(file: File): Boolean {
+    fun isFilePlayable(file: File): Boolean {
+        if (!file.exists() || file.length() < 2048L) return false
         val mp = MediaPlayer()
         return try {
             mp.setDataSource(file.absolutePath)
             mp.prepare()
-            mp.duration > 0
+            mp.duration > 300
         } catch (_: Exception) {
             false
         } finally {
