@@ -137,6 +137,23 @@ class MainActivity : AppCompatActivity() {
         testRecorder = null
     }
 
+    private fun isAudioFilePlayable(file: File): Boolean {
+        if (!file.exists() || file.length() < 2048L) return false
+        val mp = MediaPlayer()
+        return try {
+            mp.setDataSource(file.absolutePath)
+            mp.prepare()
+            mp.duration > 300
+        } catch (_: Exception) {
+            false
+        } finally {
+            runCatching {
+                mp.reset()
+                mp.release()
+            }
+        }
+    }
+
     private fun runQuickVoiceTest() {
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestNeededPermissions()
@@ -160,6 +177,8 @@ class MainActivity : AppCompatActivity() {
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                setAudioEncodingBitRate(64000)
+                setAudioSamplingRate(32000)
                 setOutputFile(outFile.absolutePath)
                 prepare()
                 start()
@@ -170,7 +189,7 @@ class MainActivity : AppCompatActivity() {
             uiHandler.postDelayed({
                 stopTestRecorderSafe()
                 showMainRecordingsScreen()
-                if (outFile.exists() && outFile.length() > 0L) {
+                if (isAudioFilePlayable(outFile)) {
                     val idx = playlist.indexOfFirst { it.absolutePath == outFile.absolutePath }
                     if (idx >= 0) {
                         playTrackAt(idx)
@@ -185,9 +204,27 @@ class MainActivity : AppCompatActivity() {
     private fun handleShizukuButtonClick() {
         val status = ShizukuBridgeHelper.getStatusSummary(this)
         Toast.makeText(this, status, Toast.LENGTH_SHORT).show()
+
         if (!ShizukuBridgeHelper.isShizukuInstalled(this)) {
             runCatching {
                 startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://shizuku.rikka.app/")))
+            }
+            return
+        }
+
+        if (!ShizukuBridgeHelper.isShizukuServiceRunning(this)) {
+            ShizukuBridgeHelper.getLaunchIntent(this)?.let { launch ->
+                runCatching { startActivity(launch) }
+            }
+            return
+        }
+
+        if (!ShizukuBridgeHelper.hasShizukuPermission(this)) {
+            runCatching {
+                requestPermissions(
+                    arrayOf(ShizukuBridgeHelper.PERMISSION_API_V23),
+                    ShizukuBridgeHelper.REQUEST_CODE_SHIZUKU
+                )
             }
         }
     }
@@ -549,10 +586,16 @@ class MainActivity : AppCompatActivity() {
         listCard.addView(sectionTitle("Saved Recordings"))
 
         val recordingsDir = File(getExternalFilesDir(null), "Recordings")
-        playlist = recordingsDir.listFiles()
-            ?.filter { it.isFile && it.length() >= 2048L }
-            ?.sortedByDescending { it.lastModified() }
-            ?: emptyList()
+        val allFiles = recordingsDir.listFiles()?.filter { it.isFile } ?: emptyList()
+        val validFiles = mutableListOf<File>()
+        allFiles.forEach { file ->
+            if (isAudioFilePlayable(file)) {
+                validFiles.add(file)
+            } else if (System.currentTimeMillis() - file.lastModified() > 8000L) {
+                runCatching { file.delete() }
+            }
+        }
+        playlist = validFiles.sortedByDescending { it.lastModified() }
 
         if (playlist.isEmpty()) {
             val emptyMsg = TextView(this).apply {
@@ -706,6 +749,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun shareAudioFile(file: File) {
+        if (!isAudioFilePlayable(file)) {
+            Toast.makeText(this, "Invalid or empty audio file cannot be shared.", Toast.LENGTH_SHORT).show()
+            return
+        }
         runCatching {
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
             val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -720,6 +767,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openInExternalPlayer(file: File) {
+        if (!isAudioFilePlayable(file)) {
+            Toast.makeText(this, "Invalid or empty audio file.", Toast.LENGTH_SHORT).show()
+            return
+        }
         runCatching {
             val uri = FileProvider.getUriForFile(this, "${packageName}.fileprovider", file)
             val viewIntent = Intent(Intent.ACTION_VIEW).apply {
@@ -934,6 +985,7 @@ class MainActivity : AppCompatActivity() {
         runCatching {
             val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
             manager?.cancel(CallRecordingService.NOTIFICATION_ID)
+            manager?.cancelAll()
         }
     }
 
